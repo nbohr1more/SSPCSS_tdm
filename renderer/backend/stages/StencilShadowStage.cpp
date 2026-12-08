@@ -177,10 +177,10 @@ void StencilShadowStage::DrawSurfsGpu( const viewDef_t *viewDef, const viewLight
 }
 
 idCVar r_stencilSoftMaxBlur(
-	"r_stencilSoftMaxBlur", "6", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"r_stencilSoftMaxBlur", "12", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 	"Soft stencil shadows: limit of the blur radius in screen pixels = this * sqrt(r_softShadowsQuality) (at 1000 pixels of height). "
 	"Wide penumbras get harder when the camera is close to the surface and the limit is reached. Higher = softer close up, but the light scissor "
-	"grows and the early-out mipmap tiles get coarser (slower). 6 = original.",
+	"grows and the early-out mipmap tiles get coarser (slower).",
 	2.0f, 40.0f
 );
 
@@ -265,6 +265,10 @@ void StencilShadowStage::FillStencilShadowMipmaps( const viewDef_t *viewDef, con
 	}
 
 	if ( newProps.softShadowQuality > 0 ) {
+		globalImages->shadowDepthFbo->Bind();
+		if ( globalImages->shadowDepthFbo->texnum != idImage::TEXTURE_NOT_LOADED )
+			qglTexParameteri( GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX );
+
 		// TODO #6214: how to round up properly for low renderscale?
 		int x = lightScissor.x1 * newProps.renderWidth  / glConfig.vidWidth ;
 		int y = lightScissor.y1 * newProps.renderHeight / glConfig.vidHeight;
@@ -329,6 +333,7 @@ namespace {
 		DEFINE_UNIFORM(sampler, src)
 		DEFINE_UNIFORM(int, step)
 		DEFINE_UNIFORM(int, first)
+		DEFINE_UNIFORM(ivec4, bounds)
 	};
 }
 
@@ -625,7 +630,7 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	qglViewport( 0, 0, bufW, bufH );
 	qglEnable( GL_SCISSOR_TEST );
 	qglScissor( x, y, w, h );
-	const float init[4] = { 3e4f, 3e4f, -1.0f, -1.0f };
+	const float init[4] = { 3e4f, 3e4f, 3e4f, 3e4f };
 	qglClearBufferfv( GL_COLOR, 0, init );
 
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
@@ -674,6 +679,7 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	silhouetteJfaShader->Activate();
 	SilhouetteJfaUniforms *ju = silhouetteJfaShader->GetUniformGroup<SilhouetteJfaUniforms>();
 	ju->src.Set( 0 );
+	ju->bounds.Set( x, y, x + w, y + h );
 	// jump flooding with steps p, p/2, ..., 1 reaches 2p - 1 pixels of the buffer: take the smallest p which covers r_softShadowsSilhouetteFlood
 	const int reachBuf = ( floodPx + div - 1 ) / div;
 	int firstStep = 1;

@@ -20,21 +20,24 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 uniform sampler2D u_src;
 uniform int u_step;
 uniform int u_first;
+uniform ivec4 u_bounds;
 
 out vec4 FragColor;
 
 void main() {
 	ivec2 p = ivec2( gl_FragCoord.xy );
 	ivec2 sz = textureSize( u_src, 0 );
-	vec4 best = vec4( 3e4, 3e4, -1.0, -1.0 );
+	ivec2 bMin = max( u_bounds.xy, ivec2( 0 ) );
+	ivec2 bMax = min( u_bounds.zw, sz );
+	vec4 best = vec4( 3e4, 3e4, 3e4, 3e4 );
 	float bestD2 = 1e30;
 	for ( int j = -1; j <= 1; ++j ) {
 		for ( int i = -1; i <= 1; ++i ) {
 			ivec2 q = p + ivec2( i, j ) * u_step;
-			if ( q.x < 0 || q.y < 0 || q.x >= sz.x || q.y >= sz.y )
+			if ( q.x < bMin.x || q.y < bMin.y || q.x >= bMax.x || q.y >= bMax.y )
 				continue;
 			vec4 v = texelFetch( u_src, q, 0 );
-			if ( v.r >= 2.5e4 || v.b < 0.0 )
+			if ( v.r >= 2.5e4 || v.b < 0.0 || v.b >= 2.5e4 )
 				continue;
 			if ( u_first != 0 )
 				v.g = -v.g;

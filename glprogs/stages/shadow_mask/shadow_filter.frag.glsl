@@ -274,8 +274,8 @@ void main() {
 		wFar  = lrF * dFarEff / bZF;
 	} else {
 #if SSPCSS_STENCIL
-		float maxSearchDist = min(52.0, rawLightDist * 0.75);
-		float dFb = 0.75 * maxSearchDist * max(u_ssabssFallback, 0.0);
+		float fbRange = min(clamp(0.25 * rawLightDist, 52.0, 140.0), rawLightDist * 0.75);
+		float dFb = 0.75 * fbRange * max(u_ssabssFallback, 0.0);
 		float bZFb = max(rawLightDist - dFb, 0.25 * rawLightDist);
 		float lrFb = max(lrPhys, u_ssabssMinAngle * bZFb) * u_ssabssWidthScale;
 		wNear = wFar = lrFb * dFb / bZFb;
@@ -344,7 +344,7 @@ void main() {
 	float sumWFar  = 1.0;
 
 	float radiusPx = ceil(2.5 * sigmaMaxX);
-	int maxHalfTaps = clamp((u_softQuality + 1) / 2, 2, 24);
+	int maxHalfTaps = clamp(u_softQuality, 4, 24);
 	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
 	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
 
@@ -450,7 +450,7 @@ void main() {
 	float sumWFar  = 1.0;
 
 	float radiusPx = ceil(2.5 * sigmaMaxY);
-	int maxHalfTaps = clamp((u_softQuality + 1) / 2, 2, 24);
+	int maxHalfTaps = clamp(u_softQuality, 4, 24);
 	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
 	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
 

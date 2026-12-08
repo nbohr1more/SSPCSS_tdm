@@ -77,7 +77,7 @@ void main() {
 		sc = clamp(sc, ivec2(0), szS - ivec2(1));
 		vec4 sd = texelFetch(u_silhouetteTexture, sc, 0);
 
-		if (sd.r < 2.5e4 && sd.b >= 0.0) {
+		if (sd.r < 2.5e4 && sd.b >= 0.0 && sd.b < 2.5e4) {
 			// Primary silhouette boundary: sd.r = closest to light -> largest gap; sd.g = farthest from light -> smallest gap
 			float gapPrimFar = max(rawLightDist - sd.r, 0.05);
 			float gapPrimNear = max(rawLightDist - sd.g, 0.05);
@@ -110,7 +110,7 @@ void main() {
 					vec2 rotDir = vec2(cA * dirs[i].x - sA * dirs[i].y, sA * dirs[i].x + cA * dirs[i].y);
 					ivec2 qBuf = clamp(sc + ivec2(round(rotDir * rBuf)), ivec2(0), szS - ivec2(1));
 					vec4 st = texelFetch(u_silhouetteTexture, qBuf, 0);
-					if (st.r >= 2.5e4 || st.b < 0.0)
+					if (st.r >= 2.5e4 || st.b < 0.0 || st.b >= 2.5e4)
 						continue;
 
 					ivec2 fp = clamp(qBuf * u_silhouetteDiv + ivec2(u_silhouetteDiv / 2), ivec2(0), szD - ivec2(1));
