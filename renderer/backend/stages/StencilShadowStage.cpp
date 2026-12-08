@@ -377,7 +377,11 @@ idImage *StencilShadowStage::GetPenumbraImage() const {
 
 void StencilShadowStage::FillPenumbraBuffer( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor ) {
 	penumbraFilled = false;
-	if ( viewDef->IsLightGem() || !r_softShadowsQuality.GetBool() || !r_softShadowsPenumbraBuffer.GetBool() )
+	if ( viewDef->IsLightGem() || viewDef->isSubview || !r_softShadowsQuality.GetBool() || !r_softShadowsPenumbraBuffer.GetBool() )
+		return;
+	if ( tr.viewportOffset[0] != 0 || tr.viewportOffset[1] != 0 ||
+		 viewDef->viewport.x1 != 0 || viewDef->viewport.y1 != 0 ||
+		 viewDef->viewport.GetWidth() != glConfig.vidWidth || viewDef->viewport.GetHeight() != glConfig.vidHeight )
 		return;
 	int width = frameBuffers->shadowStencilFbo->Width();
 	int height = frameBuffers->shadowStencilFbo->Height();
@@ -564,7 +568,11 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor ) {
 	silhouetteFilled = false;
 	silhouetteResult = nullptr;
-	if ( viewDef->IsLightGem() || !r_softShadowsQuality.GetBool() || !r_softShadowsPenumbraBuffer.GetBool() || !r_softShadowsSilhouette.GetBool() )
+	if ( viewDef->IsLightGem() || viewDef->isSubview || !r_softShadowsQuality.GetBool() || !r_softShadowsPenumbraBuffer.GetBool() || !r_softShadowsSilhouette.GetBool() )
+		return;
+	if ( tr.viewportOffset[0] != 0 || tr.viewportOffset[1] != 0 ||
+		 viewDef->viewport.x1 != 0 || viewDef->viewport.y1 != 0 ||
+		 viewDef->viewport.GetWidth() != glConfig.vidWidth || viewDef->viewport.GetHeight() != glConfig.vidHeight )
 		return;
 	if ( R_SoftShadowsWedgeMode() || r_shadows.GetInteger() != 1 )
 		return;	// wedges (r_shadows 3) are not touched

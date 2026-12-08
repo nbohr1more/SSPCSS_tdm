@@ -124,7 +124,7 @@ float softShadowTapBlocker(
 ) {
 	vec3 perturbedLightDir = normalize(L + radius * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 	float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-	float distCoeff = lightFallAngle / max(-dot(worldNormal, perturbedLightDir), 1e-3) * (dotDpL * secFallAngle);
+	float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
 	float fragZ = centerFragZ * distCoeff;
 	float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 	if (blockerZ >= fragZ - errorMargin)
@@ -205,7 +205,7 @@ float computeShadowMapCoefficient(
 		vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 		float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 		float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-		float distCoeff = lightFallAngle / max(-dot(worldNormal, perturbedLightDir), 1e-3) * (dotDpL * secFallAngle);
+		float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
 		float fragZ = centerFragZ * distCoeff;
 		if (blockerZ < fragZ - errorMargin) {
 			float b = clamp(softShadowBlurAngle(softRadius, max(fragZ - blockerZ, 0.0), blockerZ, lightDist), minBlurRel, searchAngle);
@@ -325,7 +325,7 @@ vec4 computeShadowMapHardAndDualGap(
 			vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 			float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 			float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-			float distCoeff = lightFallAngle / max(-dot(worldNormal, perturbedLightDir), 1e-3) * (dotDpL * secFallAngle);
+			float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
 			float fragZ = centerFragZ * distCoeff;
 			if (blockerZ < fragZ - errorMargin) {
 				float tapGap = max(fragZ - blockerZ, 0.0) * secFallAngle;

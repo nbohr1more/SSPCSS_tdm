@@ -21,6 +21,9 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 //   SSPCSS_PASS = 1: Vertical Separable Bilateral Gaussian Blur + exact min(litNear, litFar) overlap combination
 //                    Outputs RG16F: (min(litNear, litFar), dFar)
 
+#pragma tdm_define "SSPCSS_PASS"
+#pragma tdm_define "SSPCSS_STENCIL"
+
 #ifndef SSPCSS_PASS
 #define SSPCSS_PASS 0
 #endif
@@ -431,10 +434,6 @@ void main() {
 	float sigmaMaxY = max(sigmaNearY, sigmaFarY);
 	if (sigmaMaxY <= 0.05) {
 		float litOut = clamp(min(horizNear, horizFar), 0.0, 1.0);
-		if (u_isStencil == 0 && u_debugMode == 0) {
-			vec3 L_dir = normalize(u_lightPosView - P_v);
-			litOut *= smoothstep(0.01, 0.05, dot(N_v, L_dir));
-		}
 		FragColor = vec4(litOut, diagGap, 0.0, 1.0);
 		return;
 	}
@@ -493,10 +492,6 @@ void main() {
 
 	// Mathematically min in brightness when penumbras from the same light overlap
 	float shadowCoeff = min(litNear, litFar);
-	if (u_isStencil == 0 && u_debugMode == 0) {
-		vec3 L_dir = normalize(u_lightPosView - P_v);
-		shadowCoeff *= smoothstep(0.01, 0.05, dot(N_v, L_dir));
-	}
 
 	FragColor = vec4(shadowCoeff, diagGap, 0.0, 1.0);
 }

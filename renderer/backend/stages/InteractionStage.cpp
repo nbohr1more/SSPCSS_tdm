@@ -1122,6 +1122,7 @@ void InteractionStage::InitScreenSoft( int width, int height ) {
 	{
 		idHashMapDict definesV;
 		definesV["SSPCSS_PASS"] = "1";
+		definesV["SSPCSS_STENCIL"] = "0";
 		blurVShader = programManager->LoadFromFiles( "sspcss_blur_v", "fullscreen_tri.vert.glsl", "stages/shadow_mask/shadow_filter.frag.glsl", definesV );
 	}
 	screenSoftWidth = width;
@@ -1139,7 +1140,11 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 	}
 	if ( vLight->lightShader->IsAmbientLight() )
 		return false;
-	if ( viewDef->IsLightGem() || r_softShadowsQuality.GetInteger() <= 0 || vLight->noShadows || !vLight->lightShader->LightCastsShadows() )
+	if ( viewDef->IsLightGem() || viewDef->isSubview || r_softShadowsQuality.GetInteger() <= 0 || vLight->noShadows || !vLight->lightShader->LightCastsShadows() )
+		return false;
+	if ( tr.viewportOffset[0] != 0 || tr.viewportOffset[1] != 0 ||
+		 viewDef->viewport.x1 != 0 || viewDef->viewport.y1 != 0 ||
+		 viewDef->viewport.GetWidth() != glConfig.vidWidth || viewDef->viewport.GetHeight() != glConfig.vidHeight )
 		return false;
 	if ( !vLight->globalShadows && !vLight->localShadows )
 		return false;
