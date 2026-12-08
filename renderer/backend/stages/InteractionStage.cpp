@@ -1149,7 +1149,7 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 	const int height = frameBuffers->currentRenderFbo->Height();
 	if ( width <= 0 || height <= 0 )
 		return false;
-	TRACE_GL_SCOPE( isStencil ? "StencilSSPCSS" : "ShadowMapSSPCSS" );
+	TRACE_GL_SCOPE( "ScreenSoftSSPCSS" );
 
 	if ( !maskFbo || !blurHFbo || !softFbo || screenSoftWidth != width || screenSoftHeight != height )
 		InitScreenSoft( width, height );
