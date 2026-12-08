@@ -45,6 +45,8 @@ uniform vec4 u_stencilMipmapsScissor;
 // r_shadows 3: analytic penumbra wedges (stencil_wedge.*) are accumulated in the penumbra texture as a signed delta of occlusion;
 // u_penumbraMode: 2 = wedge delta added to binary stencil, 3 = stencil counts overlapping volumes
 uniform int u_penumbraMode;
+uniform int u_screenSoft;	// 1 = soft stencil shadow computed by separable SSPCSS passes (r_shadows 1)
+uniform sampler2D u_screenSoftTexture;
 
 // post-blur of the wedge result at shadow edges, in pixels at 1080p (scaled with resolution). Stands for the natural softening
 // of real shadows by bounce light and the finite size of the light: no analytic shadow edge is ever perfectly sharp.
@@ -211,21 +213,27 @@ void main() {
 			}
 		}
 		softShadow = 1.0;
-		if (wedgeW > 0.0)
-			softShadow = 1.0 - sampleWedgeSoftShadow(ivec2(gl_FragCoord.xy), objectNormal);
-		if (u_penumbraMode < 2 || wedgeW < 1.0) {
-			float ssabssShadow = computeStencilSoftShadow(
-				u_stencilTexture, u_depthTexture,
-				objectToLight, objectNormal,
-				u_modelViewMatrix, u_projectionMatrix,
-				u_softShadowsQuality, u_softShadowsRadius,
-				u_stencilMipmapsTexture, u_stencilMipmapsLevel, u_stencilMipmapsScissor
-			);
-			// the filtered shadow may only feather outwards: blurring thin shadowed features (ropes, straw) lightens them into
-			// light lines, so pixels inside the stencil shadow are limited
-			if (fallbackInShadow)
-				ssabssShadow = min(ssabssShadow, u_wedgeFallbackInner);
-			softShadow = u_penumbraMode < 2 ? ssabssShadow : mix(ssabssShadow, softShadow, wedgeW);
+		if (u_screenSoft != 0 && u_penumbraMode < 2) {
+			vec2 screenSoft = texelFetch(u_screenSoftTexture, ivec2(gl_FragCoord.xy), 0).rg;
+			softShadow = screenSoft.r;
+			g_ssabssDbgGap = screenSoft.g;
+		} else {
+			if (wedgeW > 0.0)
+				softShadow = 1.0 - sampleWedgeSoftShadow(ivec2(gl_FragCoord.xy), objectNormal);
+			if (u_penumbraMode < 2 || wedgeW < 1.0) {
+				float ssabssShadow = computeStencilSoftShadow(
+					u_stencilTexture, u_depthTexture,
+					objectToLight, objectNormal,
+					u_modelViewMatrix, u_projectionMatrix,
+					u_softShadowsQuality, u_softShadowsRadius,
+					u_stencilMipmapsTexture, u_stencilMipmapsLevel, u_stencilMipmapsScissor
+				);
+				// the filtered shadow may only feather outwards: blurring thin shadowed features (ropes, straw) lightens them into
+				// light lines, so pixels inside the stencil shadow are limited
+				if (fallbackInShadow)
+					ssabssShadow = min(ssabssShadow, u_wedgeFallbackInner);
+				softShadow = u_penumbraMode < 2 ? ssabssShadow : mix(ssabssShadow, softShadow, wedgeW);
+			}
 		}
 		captureShadow = softShadow;
 		FragColor.rgb *= softShadow;

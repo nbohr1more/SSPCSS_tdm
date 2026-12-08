@@ -1,0 +1,5 @@
+{
+  "name": "SSPCSS Studio",
+  "description": "Code-slice inspector and shader/CVar reference assistant for The Dark Mod SSPCSS and SSABSS desktop C++/GLSL rendering pipeline.",
+  "requestFramePermissions": []
+}

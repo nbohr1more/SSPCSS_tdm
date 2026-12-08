@@ -33,61 +33,18 @@ uniform float u_viewHalfDist;	// r_softShadowsViewHalfDist
 // the narrow penumbra are the samples within its radius
 #define SSABSS_MIN_SAMPLES 32
 // penumbra when no blocker was found in the depth buffer (it may be off-screen or hidden), as fraction of the search distance:
-// the result must not depend much on what the camera sees, so use a moderate value instead of the widest penumbra
 #define SSABSS_NO_BLOCKER_DIST_FRAC 0.75
-// Penumbra model, tuned to resemble the shadow map PCSS: blur = lightRadius * blockerToReceiver / lightToBlocker
-// (the shadow map version limits it to 0.03 * lightRadius * lightDist, no saturation with distance)
-// far field: penumbra of a blocker which is far from the receiver. Grows with the light distance, saturating slowly
-#define SSABSS_FAR_SCALE 4.0
-// 1 = penumbra width of the shadow map PCSS: softRadius * gap / blockerDistFromLight (gap = distance from the receiver to the blocker found
-//     in the depth buffer), capped at SSABSS_SM_CAP * softRadius * lightDist, like computeShadowMapCoefficient. No saturation, no contact power.
-// 0 = the old model below (r_far * contact factor)
-#define SSABSS_SM_PENUMBRA 1
-#define SSABSS_SM_CAP 0.03
-// the shadow maps never blur less than 5 shadow map texels: as angle about 5 / 1024. Stencil has no shadow map, so it is a constant
-#define SSABSS_SM_MIN_BLUR 0.005
-// calibration: measured in game, shadow maps at r_softShadowsRadius 1.5 look like stencil at 6.0, so stencil needs 4 times the radius
-// (the old model had the same factor in SSABSS_FAR_SCALE). Applies to the width and to the cap. Tune it until both modes agree
-#define SSABSS_SM_SCALE 4.0
-// r_softShadowsRadius is multiplied by this before use (the same constant is in tdm_shadowmaps.glsl)
-#define SSABSS_RADIUS_SCALE 0.35
-// the cap of the penumbra (and the fallback, which is a fraction of it) grows with the light distance, but saturates: cap ~ dist / (1 + dist / REF)
-// (without it distant shadows got too blurry in stencil mode: the cap is linear in the distance). 0 = linear as in shadow maps
-#define SSABSS_SM_DIST_REF 400
-// The depth buffer search sees only 52 units: casters farther than that (beams near the light) are not found, but the shadow map
-// sees them and gives them a large penumbra. When nothing is found, the width is this fraction of the cap; the far width is blended
-// to the cap when the farthest blocker found is beyond SSABSS_SM_FAR_START of the search distance
-#define SSABSS_SM_FALLBACK 0.5
-#define SSABSS_SM_FAR_START 0.75
-#define SSABSS_FAR_REF_DIST 90.0
-// contact curve: >1 hardens shadows more close to the blocker (blur ~ pow(distance to blocker / search distance, power)), 1 = linear
-#define SSABSS_CONTACT_POWER 1.6
-// several overlapping casters: the shadow is computed with two penumbra widths, from the nearest blocker found (narrow)
-// and from the farthest blocker found (wide), and the darker of the two wins. This way a close caster (apple) neither
-// hardens nor brightens the penumbra of a farther one (wall). The narrow penumbra = the inner samples of the same disk.
-// 1 = enabled, 0 = one penumbra width from the nearest blocker
+// several overlapping casters: narrow (nearest blocker) and wide (farthest blocker) combined with exact min
 #define SSABSS_TWO_PENUMBRAS 1
 #define SSABSS_MIN_NARROW_SAMPLES 12
-// Two light passes (like the shadow map soft shadows): pass 1 (1 - PENUMBRA_WEIGHT of the light) shades only the UMBRA: pixels where
-// nearly all samples of the narrow disk are shadowed (smooth between UMBRA_EDGE_LO and 0.98 of shadowed samples);
-// pass 2 (PENUMBRA_WEIGHT of the light) is the full penumbra: the darker of the wide and the narrow filter.
-// Both come from the same loop: no extra texture fetches. 0 = the old rule (darker of the two filters)
-#define SSABSS_UMBRA_PASS 1
-#define SSABSS_UMBRA_EDGE_LO 0.3
-#define SSABSS_PENUMBRA_WEIGHT 0.6
-// brightness limits relative to the hard (unblurred) stencil at this pixel, as fraction of full light:
-// a pixel which is inside some caster's shadow never gets brighter than SSABSS_SHADOWED_MAX_LIT (1.0 = no limit),
-// a pixel which is lit by the stencil never gets darker than SSABSS_LIT_MIN_LIT (0.0 = no limit)
-#define SSABSS_SHADOWED_MAX_LIT 0.6
-#define SSABSS_LIT_MIN_LIT 0.0
 // the tolerance of depth difference between receiver plane and sample grows with the blur radius (world units per world unit)
 #define SSABSS_DEPTH_TOL_PER_RADIUS 0.03
 
-// the hard shadow may come from the stencil buffer (usampler2D) or from the shadow map mask pass (sampler2D, R = lit, G = blocker gap in world units)
+// the hard shadow may come from the stencil buffer (usampler2D) or from a texture mask (sampler2D)
 #ifndef SSABSS_MASK_SAMPLER
 #define SSABSS_MASK_SAMPLER usampler2D
 #endif
-// fragment depth and 1/w: the screen-space shadow filter pass is a fullscreen triangle, so it supplies them from the depth buffer
+// fragment depth and 1/w
 #ifndef SSABSS_FRAG_Z
 #define SSABSS_FRAG_Z gl_FragCoord.z
 #endif
@@ -99,14 +56,9 @@ float fetchStencilShadowTexture(sampler2D maskTexture, vec2 texCoord) {
 	return clamp(texture(maskTexture, texCoord).r, 0.0, 1.0);
 }
 float fetchStencilShadowTexture(usampler2D stencilTexture, vec2 texCoord) {
-	// the stencil is cleared to 128, every volume covering the pixel adds 1: lit <= 128, shadowed > 128 and (value - 128) = number of overlapping volumes.
-	// A tap covered by c volumes is not just "shadowed": it counts as (1 + k * (c - 1)) shadowed taps, so the penumbra around overlapping shadows gets darker
-	// (the darker one wins; light taps contribute 1, shadowed 0, doubly shadowed -k ...). The result can be below 0 and must be clamped by the caller after averaging.
+	// the stencil is cleared to 128, every volume covering the pixel adds 1: lit <= 128, shadowed > 128 -> clean binary [0, 1]
 	float stTex = float(texture(stencilTexture, texCoord).r);
-	float count = stTex - 128.0;
-	if (count < 0.5)
-		return clamp(129.0 - stTex, 0.0, 1.0);
-	return -u_ssabssOverlapDarken * (min(count, 4.0) - 1.0);
+	return clamp(129.0 - stTex, 0.0, 1.0);
 }
 
 float interleavedGradientNoise(vec2 pixelPos) {
@@ -184,15 +136,6 @@ vec2 estimateContactBlockerDist(
 	return minBlockerDist < 1e8 ? vec2(minBlockerDist, maxBlockerDist) : vec2(-1.0);
 }
 
-// penumbra size factor (0..1, relative to the far field penumbra) for a blocker at the given distance from the receiver
-float ssabssContactFactor(float d_occ, float maxSearchDist, float rawLightDist) {
-	// PCSS contact ratio normalized against far-field fallback (smoothly blends to 1.0 at maxSearchDist)
-	float blockerRatio = (d_occ / max(maxSearchDist, 1e-3))
-		* (rawLightDist / max(rawLightDist - d_occ, 0.25 * rawLightDist));
-	float k = pow(clamp(blockerRatio, 0.0, 1.0), SSABSS_CONTACT_POWER);
-	return mix(k, 1.0, smoothstep(0.55 * maxSearchDist, maxSearchDist, d_occ));
-}
-
 float computeStencilSoftShadow(
 	SSABSS_MASK_SAMPLER stencilTexture, sampler2D depthTexture,
 	vec3 objectToLight, vec3 objectNormal,
@@ -246,27 +189,22 @@ float computeStencilSoftShadow(
 	// decorrelated from the one used for rotation of the samples
 	float ign2 = interleavedGradientNoise(gl_FragCoord.xy + vec2(5.588238, 5.588238));
 	float rawLightDist = max(length(objectToLight), 1e-3);
-	float lightRadius = softRadius * SSABSS_RADIUS_SCALE;
+	float lightRadius = softRadius * u_lightRadiusScale;
 
-	// 1. Bounded distance-based far penumbra (replaces unbounded lightDist / 66.6666)
-	float r_far = lightRadius * SSABSS_FAR_SCALE * (rawLightDist / (rawLightDist + SSABSS_FAR_REF_DIST));
-
-	// 2. View-space reconstruction & screen-space contact hardening
+	// View-space reconstruction & screen-space contact hardening
 	vec3 P_v = viewPosFromUvDepth(projectionMatrix, baseTexCoord, SSABSS_FRAG_Z);
 	mat3 mv3 = mat3(modelViewMatrix);
-	// interpolated vertex normal is not unit length
 	vec3 N_v = normalize(mv3 * objectNormal);
 	vec3 N_o = normalize(objectNormal);
 	if (dot(N_v, -P_v) < 0.0) {
-		// the surface is seen from behind: flip the normal everywhere in the same way
 		N_v = -N_v;
 		N_o = -N_o;
 	}
 	vec3 L_dir = normalize(mv3 * objectToLight);
 
-	const float MAX_CONTACT_DIST = 52.0; // ~1.3m contact hardening zone
+	const float MAX_CONTACT_DIST = 52.0;
 	float maxSearchDist = min(MAX_CONTACT_DIST, rawLightDist * 0.75);
-	int blockerSteps = u_ssabssBlockerSteps > 0.0 ? clamp(int(u_ssabssBlockerSteps), 1, 32) : clamp(softQuality / 3, 4, 8);
+	int blockerSteps = u_ssabssBlockerSteps > 0.0 ? clamp(int(u_ssabssBlockerSteps), 1, 32) : clamp(softQuality / 2, 4, 16);
 
 #ifdef SSABSS_MASK_GAP
 	// shadow maps: the exact distance from the blocker to the receiver was found in the mask pass (G channel), no depth buffer search
@@ -334,61 +272,28 @@ float computeStencilSoftShadow(
 	float dNear = occ.x;
 	float dFar = occ.y;
 	if (occ.x < 0.0) {
-		// the occluder may be invisible for the camera (off-screen, hidden): don't make the penumbra depend on that too much
-		dNear = dFar = SSABSS_NO_BLOCKER_DIST_FRAC * maxSearchDist;
+		dNear = dFar = SSABSS_NO_BLOCKER_DIST_FRAC * maxSearchDist * max(u_ssabssFallback, 0.0);
 	}
-#if SSABSS_SM_PENUMBRA
-	// same formula as the shadow maps: gap / blockerZ, blockerZ = distance from the light to the blocker
-	// physical penumbra: radius * gap / (lightDist - gap), the same radius as the wedges. The cap keeps the old fitted size
-	float lrSM = softRadius * u_lightRadiusScale * u_ssabssWidthScale;
-	float lrCap = lightRadius * SSABSS_SM_SCALE;
-#if SSABSS_SM_DIST_REF > 0
-	float capDist = rawLightDist / (1.0 + rawLightDist / float(SSABSS_SM_DIST_REF));
-#else
-	float capDist = rawLightDist;
-#endif
-	float smCap = SSABSS_SM_CAP * lrCap * capDist;
-	// floor of the blur: about a pixel (the wedges have a minimum blur in pixels too). It does not depend on the light distance
-	float pixelWorldSize = abs(P_v.z) * 2.0 / (projectionMatrix[1][1] * texSize.y);
-	float smMin = u_ssabssMinBlurPx * ( texSize.y / 1080.0 ) * pixelWorldSize;
-	float smCapC = max(smCap, smMin);
-	// the penumbra width is the physical one (same as the wedges), without the fitted cap: only the max blur in pixels limits it
-	// r_softShadowsPenumbraCap > 0 brings the fitted cap back (scaled by that value)
-	float smClampMax = u_penumbraCapScale > 0.0 ? smCapC * u_penumbraCapScale : 1e4;
-	// the light radius is defined as in the wedges: the physical one, but at least an angle as seen from the blocker (R = max(R, minAngle * distance light-blocker)),
-	// so the minimum penumbra is proportional to the gap (contact hardening), not to the distance from the light
+	// Physical penumbra width matching wedges: max(R, minAngle * blockerZ) * gap / blockerZ
 	float lrPhys = softRadius * u_lightRadiusScale;
-	float lrNear = max(lrPhys, u_ssabssMinAngle * max(rawLightDist - dNear, 0.0)) * u_ssabssWidthScale;
-	float lrFar = max(lrPhys, u_ssabssMinAngle * max(rawLightDist - dFar, 0.0)) * u_ssabssWidthScale;
-	float wNearRaw = lrNear * dNear / max(rawLightDist - dNear, 0.25 * rawLightDist);
-	float wFarRaw = lrFar * dFar / max(rawLightDist - dFar, 0.25 * rawLightDist);
-	// the wedges add a fixed blur to the physical penumbra (the widths add up in quadrature), they do not clamp the physical penumbra from below:
-	// with max() every edge whose physical penumbra is below the floor was exactly as wide as the floor and so narrower than in wedges (captures: 0.44-0.59 at overlaps and contacts)
+	float pixelWorldSize = abs(P_v.z) * 2.0 / (projectionMatrix[1][1] * texSize.y);
+	float smMin = u_ssabssMinBlurPx * (texSize.y / 1080.0) * pixelWorldSize;
+	float smClampMax = u_penumbraCapScale > 0.0 ? u_penumbraCapScale * max(0.03 * lrPhys * u_ssabssWidthScale * rawLightDist, smMin) : 1e4;
+
+	float blockerZNear = max(rawLightDist - dNear, 0.25 * rawLightDist);
+	float blockerZFar  = max(rawLightDist - dFar,  0.25 * rawLightDist);
+	float lrNear = max(lrPhys, u_ssabssMinAngle * blockerZNear) * u_ssabssWidthScale;
+	float lrFar  = max(lrPhys, u_ssabssMinAngle * blockerZFar)  * u_ssabssWidthScale;
+	float wNearRaw = lrNear * dNear / blockerZNear;
+	float wFarRaw  = lrFar  * dFar  / blockerZFar;
+
 	float quadW = clamp(u_ssabssBlurQuad, 0.0, 1.0);
 	wNearRaw = mix(wNearRaw, sqrt(wNearRaw * wNearRaw + smMin * smMin), quadW);
-	wFarRaw = mix(wFarRaw, sqrt(wFarRaw * wFarRaw + smMin * smMin), quadW);
+	wFarRaw  = mix(wFarRaw,  sqrt(wFarRaw  * wFarRaw  + smMin * smMin), quadW);
 	float wNearSM = clamp(wNearRaw, smMin, smClampMax);
-	float wFarSM = clamp(wFarRaw, smMin, smClampMax);
-	if (occ.x < 0.0) {
-		// nothing found: the caster may be far from the receiver and invisible for the search
-		wNearSM = wFarSM = max(u_ssabssFallback * smCapC, smMin);
-	} else {
-		wFarSM = mix(wFarSM, max(u_ssabssFallback * smCapC, smMin), smoothstep(SSABSS_SM_FAR_START * maxSearchDist, maxSearchDist, dFar) * u_ssabssFarBlend);
-	}
+	float wFarSM  = clamp(wFarRaw,  smMin, smClampMax);
 	float blurRadiusWorld = max(max(wNearSM, wFarSM), 1e-3);
-	// the narrow penumbra is the same disk with smaller radius
 	float narrowRatio = clamp(wNearSM / blurRadiusWorld, 0.0, 1.0);
-#elif SSABSS_TWO_PENUMBRAS
-	float kNear = ssabssContactFactor(dNear, maxSearchDist, rawLightDist);
-	float kFar = ssabssContactFactor(dFar, maxSearchDist, rawLightDist);
-	float k_contact = max(kFar, kNear);
-	// the narrow penumbra is the same disk with smaller radius
-	float narrowRatio = clamp(kNear / max(k_contact, 1e-4), 0.0, 1.0);
-	float blurRadiusWorld = r_far * k_contact;
-#else
-	float k_contact = ssabssContactFactor(dNear, maxSearchDist, rawLightDist);
-	float blurRadiusWorld = r_far * k_contact;
-#endif
 
 	// farther from the viewer the shadows are harder: the blur is halved at u_viewHalfDist from the viewer (0 = off)
 	if (u_viewHalfDist > 0.0)
@@ -525,23 +430,9 @@ float computeStencilSoftShadow(
 
 	float result = stencil / sumWeight;
 #if SSABSS_TWO_PENUMBRAS
-	// darker of the two penumbras
+	// Exact mathematical min in brightness between narrow and wide penumbras
 	float litNarrow = stencilNarrow / sumWeightNarrow;
 	result = min(result, litNarrow);
-#if SSABSS_UMBRA_PASS
-	float umbra = smoothstep(SSABSS_UMBRA_EDGE_LO, 0.98, 1.0 - litNarrow);
-	result = (1.0 - SSABSS_PENUMBRA_WEIGHT) * (1.0 - umbra) + SSABSS_PENUMBRA_WEIGHT * result;
-#endif
-#endif
-	// the stencil is a union of all casters, so this limits light leaking into any caster's shadow from blurring
-#if SSABSS_UMBRA_PASS
-	// with the umbra pass the hard stencil edge must not show: the cap would jump by (SSABSS_SHADOWED_MAX_LIT - result) exactly on it
-	result = max(result, SSABSS_LIT_MIN_LIT);
-#else
-	if (centerStencil < 0.5)
-		result = min(result, SSABSS_SHADOWED_MAX_LIT);
-	else
-		result = max(result, SSABSS_LIT_MIN_LIT);
 #endif
 	return clamp(result, 0.0, 1.0);
 }

@@ -15,10 +15,8 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 #version 330 core
 #extension GL_ARB_texture_gather: enable
 
-// Screen-space soft shadows for shadow maps, pass 1 (r_shadowMapScreenSoft):
-// for every pixel of the light scissor, reconstructs the world position from the depth buffer and stores
-// R = hard shadow of the shadow map (1 = lit), G = mean distance from the receiver to the blockers (world units, -1 = none).
-// Pass 2 (shadow_filter.frag.glsl) blurs it with the same SSABSS filter that the soft stencil shadows use.
+// Screen-space soft shadows (SSPCSS) for shadow maps, Pass 1:
+// Outputs RGBA16F: R = hardNear (0..1), G = hardFar (0..1), B = dNear (world units, -1 if none), A = dFar (world units, -1 if none).
 
 #define STGATILOV_USEGATHER 1
 #pragma tdm_include "tdm_utils.glsl"
@@ -48,7 +46,7 @@ void main() {
 	vec3 N_v = cross(dFdx(P_v), dFdy(P_v));
 	if (depth >= 1.0) {
 		// sky / hole: nothing to shade
-		FragColor = vec4(1.0, -1.0, 0.0, 1.0);
+		FragColor = vec4(1.0, 1.0, -1.0, -1.0);
 		return;
 	}
 	float nLen = length(N_v);
@@ -61,6 +59,5 @@ void main() {
 	vec3 worldFromLight = worldPos - u_globalLightOrigin;
 
 	g_shadowMapCullFrontMargin = SHADOWMAP_CULLFRONT_MARGIN_WORLD;
-	vec2 r = computeShadowMapHardAndGap(worldFromLight, worldNormal, u_shadowMap, u_shadowRect, u_softShadowsQuality, u_softShadowsRadius, u_cullFront != 0);
-	FragColor = vec4(r, 0.0, 1.0);
+	FragColor = computeShadowMapHardAndDualGap(worldFromLight, worldNormal, u_shadowMap, u_shadowRect, u_softShadowsQuality, u_softShadowsRadius, u_cullFront != 0);
 }

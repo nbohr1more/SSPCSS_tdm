@@ -81,12 +81,6 @@ private:
 	GLSLProgram *silhouetteShader = nullptr;
 	GLSLProgram *silhouetteJfaShader = nullptr;
 	idImage *silhouetteResult = nullptr;
-	// mean silhouette distances of the boundary pixels nearby (blurred premultiplied data), see stencil_sdist_prep/blur
-	idImageScratch *smoothImage[2] = { nullptr, nullptr };
-	FrameBuffer *smoothFbo[2] = { nullptr, nullptr };
-	GLSLProgram *smoothPrepShader = nullptr;
-	GLSLProgram *smoothBlurShader = nullptr;
-	idImage *smoothResult = nullptr;
 	int silhouetteDiv = 1;
 	int silhouetteWidth = -1;
 	int silhouetteHeight = -1;

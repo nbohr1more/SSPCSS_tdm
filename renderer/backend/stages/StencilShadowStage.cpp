@@ -301,14 +301,11 @@ namespace {
 		DEFINE_UNIFORM(sampler, silhouetteTexture)
 		DEFINE_UNIFORM(int, useSilhouette)
 		DEFINE_UNIFORM(int, silhouetteDiv)
-		DEFINE_UNIFORM(sampler, silhouetteSmooth)
-		DEFINE_UNIFORM(int, useSmooth)
+		DEFINE_UNIFORM(int, smoothPx)
+		DEFINE_UNIFORM(float, lightRadiusScale)
 		DEFINE_UNIFORM(float, closeDist)
 		DEFINE_UNIFORM(float, closeDiff)
 		DEFINE_UNIFORM(float, closePx)
-		DEFINE_UNIFORM(float, silhouetteJitter)
-		DEFINE_UNIFORM(float, silhouetteJitterTail)
-		DEFINE_UNIFORM(float, silhouetteJitterNear)
 	};
 
 	struct SilhouetteUniforms : GLSLUniformGroup {
@@ -323,25 +320,6 @@ namespace {
 		DEFINE_UNIFORM(float, reachPx)
 		DEFINE_UNIFORM(vec3, lightPosView)
 		DEFINE_UNIFORM(float, selfBiasPx)
-		DEFINE_UNIFORM(int, div)
-	};
-
-	struct SilhouettePrepUniforms : GLSLUniformGroup {
-		UNIFORM_GROUP_DEF(SilhouettePrepUniforms)
-
-		DEFINE_UNIFORM(sampler, src)
-	};
-
-	struct SilhouetteBlurUniforms : GLSLUniformGroup {
-		UNIFORM_GROUP_DEF(SilhouetteBlurUniforms)
-
-		DEFINE_UNIFORM(sampler, src)
-		DEFINE_UNIFORM(sampler, depthTexture)
-		DEFINE_UNIFORM(mat4, projectionMatrix)
-		DEFINE_UNIFORM(int, dirX)
-		DEFINE_UNIFORM(int, dirY)
-		DEFINE_UNIFORM(float, step)
-		DEFINE_UNIFORM(float, sigma)
 		DEFINE_UNIFORM(int, div)
 	};
 
@@ -374,8 +352,8 @@ void StencilShadowStage::InitPenumbra( int width, int height ) {
 	penumbraImage = globalImages->ImageScratch( "Stencil Soft Penumbra Buffer" );
 	penumbraFbo = frameBuffers->CreateFromGenerator( "stencil_penumbra",
 		[this, width, height]( FrameBuffer *fbo ) {
-			// x = distance to the nearest blocker found, y = to the farthest (-1 = none)
-			penumbraImage->GenerateAttachment( width, height, GL_RG16F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
+			// R = nearest blocker gap, G = farthest blocker gap, B = primary caster gap (-1 = none)
+			penumbraImage->GenerateAttachment( width, height, GL_RGBA16F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
 			fbo->Init( width, height );
 			fbo->AddColorRenderTexture( 0, penumbraImage, 0 );
 		}
@@ -433,11 +411,6 @@ void StencilShadowStage::FillPenumbraBuffer( const viewDef_t *viewDef, const vie
 		silhouetteResult->Bind();
 	else
 		globalImages->currentDepthImage->Bind();	// not used (u_useSilhouette = 0), but the sampler must not point to a texture of another type
-	GL_SelectTexture( 2 );
-	if ( silhouetteFilled && smoothResult )
-		smoothResult->Bind();
-	else
-		globalImages->currentDepthImage->Bind();	// not used (u_useSmooth = 0)
 	GL_SelectTexture( 0 );
 	globalImages->currentDepthImage->Bind();
 
@@ -456,14 +429,13 @@ void StencilShadowStage::FillPenumbraBuffer( const viewDef_t *viewDef, const vie
 	pu->softRadius.Set( r_softShadowsRadius.GetFloat() );
 	pu->softQuality.Set( r_softShadowsQuality.GetInteger() );
 	{
-		extern idCVar r_softShadowsBlockerSteps, r_softShadowsBlockerCone, r_softShadowsBlockerBias, r_softShadowsBlockerRelax, r_softShadowsSilhouetteJitter, r_softShadowsSilhouetteJitterTail, r_softShadowsSilhouetteJitterNear, r_softShadowsSilhouetteCloseDist, r_softShadowsSilhouetteCloseDiff, r_softShadowsSilhouetteClosePx;
+		extern idCVar r_softShadowsBlockerSteps, r_softShadowsBlockerCone, r_softShadowsBlockerBias, r_softShadowsBlockerRelax, r_softShadowsSilhouetteSmooth, r_softShadowsSilhouetteCloseDist, r_softShadowsSilhouetteCloseDiff, r_softShadowsSilhouetteClosePx, r_softShadowsWedgeRadiusScale;
 		pu->ssabssBlockerSteps.Set( r_softShadowsBlockerSteps.GetFloat() );
 		pu->ssabssBlockerCone.Set( r_softShadowsBlockerCone.GetFloat() );
 		pu->ssabssBlockerBias.Set( r_softShadowsBlockerBias.GetFloat() );
 		pu->ssabssBlockerRelax.Set( r_softShadowsBlockerRelax.GetFloat() );
-		pu->silhouetteJitter.Set( idMath::Fmax( r_softShadowsSilhouetteJitter.GetFloat(), 0.0f ) );
-		pu->silhouetteJitterTail.Set( idMath::Fmax( r_softShadowsSilhouetteJitterTail.GetFloat(), 0.0f ) );
-		pu->silhouetteJitterNear.Set( idMath::Fmax( r_softShadowsSilhouetteJitterNear.GetFloat(), 0.1f ) );
+		pu->smoothPx.Set( idMath::Imax( r_softShadowsSilhouetteSmooth.GetInteger(), 0 ) );
+		pu->lightRadiusScale.Set( r_softShadowsWedgeRadiusScale.GetFloat() );
 		pu->closeDist.Set( idMath::Fmax( r_softShadowsSilhouetteCloseDist.GetFloat(), 0.0f ) );
 		pu->closeDiff.Set( idMath::Fmax( r_softShadowsSilhouetteCloseDiff.GetFloat(), 0.01f ) );
 		pu->closePx.Set( idMath::Fmax( r_softShadowsSilhouetteClosePx.GetFloat(), 0.1f ) );
@@ -471,8 +443,6 @@ void StencilShadowStage::FillPenumbraBuffer( const viewDef_t *viewDef, const vie
 	pu->silhouetteTexture.Set( 1 );
 	pu->useSilhouette.Set( silhouetteFilled && silhouetteResult ? 1 : 0 );
 	pu->silhouetteDiv.Set( silhouetteDiv );
-	pu->silhouetteSmooth.Set( 2 );
-	pu->useSmooth.Set( silhouetteFilled && smoothResult ? 1 : 0 );
 
 	RB_DrawFullScreenTri();
 
@@ -502,44 +472,28 @@ idCVar r_softShadowsSilhouetteSelfBias(
 	"Silhouette distances: edges closer than this many pixels to the receiver (measured along the ray to the light) are ignored. Edges of the receiver's own geometry gave a "
 	"gap of about 0 and an almost hard shadow edge (a dark outline)."
 );
-idCVar r_softShadowsSilhouetteJitter(
-	"r_softShadowsSilhouetteJitter", "12", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: radius in pixels of a noise jittered lookup of neighbouring blockers. The farthest blocker found there gives the wide penumbra, so the border between the "
-	"cells of two boundaries with very different gaps (apple against wall shadow) turns from a hard cut into a stochastic mix. 0 = off"
-);
-idCVar r_softShadowsSilhouetteJitterTail(
-	"r_softShadowsSilhouetteJitterTail", "1", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: the number of jittered lookups of neighbouring blockers falls off with the distance d of the pixel from the nearest shadow boundary as a power law, "
-	"the fraction kept is (1 + d / r_softShadowsSilhouetteJitterNear) ^ -this. 1 = long tail (the jitter is barely noticeable far away and gets stronger gradually towards the boundary), "
-	"smaller = even longer, larger = shorter, 0 = all 8 lookups everywhere. Which lookups are dropped is decided by noise"
-);
-idCVar r_softShadowsSilhouetteJitterNear(
-	"r_softShadowsSilhouetteJitterNear", "8", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: distance in pixels from the shadow boundary where only half of the jittered lookups remain when r_softShadowsSilhouetteJitterTail is 1"
-);
 idCVar r_softShadowsSilhouetteCloseDist(
 	"r_softShadowsSilhouetteCloseDist", "120", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: closer than this (units, camera to receiver and to the near blocker) the data of the nearest boundary is used instead of the mean field "
-	"(r_softShadowsSilhouetteSmooth), except where the penumbra of that boundary runs into another one (see r_softShadowsSilhouetteClosePx). Fades out up to twice this distance. 0 = always the mean field"
+	"Silhouette distances: closer than this (units, camera to receiver and to the near blocker) the data of the nearest boundary is used instead of the centroid field "
+	"(r_softShadowsSilhouetteSmooth), except where the penumbra of that boundary runs into another one (see r_softShadowsSilhouetteClosePx). Fades out up to twice this distance. 0 = always the centroid field"
 );
 idCVar r_softShadowsSilhouetteCloseDiff(
 	"r_softShadowsSilhouetteCloseDiff", "0.4", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: natural log of the ratio of the blocker gaps of the mean field and of the nearest boundary from which another penumbra counts as nearby (0.4 = 1.5 times)"
+	"Silhouette distances: natural log of the ratio of the blocker gaps of the centroid field and of the nearest boundary from which another penumbra counts as nearby (0.4 = 1.5 times)"
 );
 idCVar r_softShadowsSilhouetteClosePx(
 	"r_softShadowsSilhouetteClosePx", "4", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: within this many pixels of the nearest boundary the halo of its blocker may run into another penumbra without switching to the mean field; "
-	"beyond it (fading in up to twice this) the mean field is used there"
+	"Silhouette distances: within this many pixels of the nearest boundary the halo of its blocker may run into another penumbra without switching to the centroid field; "
+	"beyond it (fading in up to twice this) the centroid field is used there"
 );
 idCVar r_softShadowsSilhouetteSmooth(
 	"r_softShadowsSilhouetteSmooth", "20", CVAR_INTEGER | CVAR_RENDERER | CVAR_ARCHIVE,
-	"Silhouette distances: radius in pixels (full resolution) of the blur which gives the mean blocker distance of the shadow boundaries nearby, like the mean blocker depth of the blocker "
-	"search of shadow maps. It replaces the data of the single nearest boundary, whose borders were visible as blobs, wherever there are boundaries within about this radius. 0 = off", 0, 128
+	"Silhouette distances: radius in pixels (full resolution) of the post-JFA bilateral centroid sampler that smooths Voronoi seams while keeping dNear contact-hardened. 0 = off", 0, 128
 );
 idCVar r_softShadowsSilhouetteFlood(
 	"r_softShadowsSilhouetteFlood", "96", CVAR_INTEGER | CVAR_RENDERER | CVAR_ARCHIVE,
 	"Silhouette distances: how far (in pixels of the full resolution) the data of a shadow boundary is spread by the flooding. Pixels farther than this (plus r_softShadowsSilhouetteReach) "
-	"from every boundary have no data, so this is also the largest extent of the sparse tail of the jitter (r_softShadowsSilhouetteJitterTail). The flooding costs one pass per doubling of the reach.", 8, 512
+	"from every boundary have no data. The flooding costs one pass per doubling of the reach.", 8, 512
 );
 idCVar r_softShadowsSilhouetteReach(
 	"r_softShadowsSilhouetteReach", "6", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
@@ -564,19 +518,6 @@ void StencilShadowStage::ShutdownSilhouette() {
 			silhouetteImage[i] = nullptr;
 		}
 	}
-	for ( int i = 0; i < 2; i++ ) {
-		if ( smoothFbo[i] ) {
-			smoothFbo[i]->Destroy();
-			smoothFbo[i] = nullptr;
-		}
-		if ( smoothImage[i] ) {
-			smoothImage[i]->PurgeImage();
-			smoothImage[i] = nullptr;
-		}
-	}
-	smoothPrepShader = nullptr;
-	smoothBlurShader = nullptr;
-	smoothResult = nullptr;
 	silhouetteShader = nullptr;
 	silhouetteJfaShader = nullptr;
 	silhouetteResult = nullptr;
@@ -594,8 +535,8 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 		idImageScratch *img = silhouetteImage[i];
 		silhouetteFbo[i] = frameBuffers->CreateFromGenerator( i == 0 ? "stencil_silhouette_a" : "stencil_silhouette_b",
 			[img, bw, bh]( FrameBuffer *fbo ) {
-				// RGBA32F: R = nearest silhouette edge distance from the light, G = farthest (-1 times, before jump flooding), BA = pixel of the source
-				img->GenerateAttachment( bw, bh, GL_RGBA32F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
+				// RGBA16F: R = nearest silhouette edge distance from the light, G = farthest (-1 times, before jump flooding), BA = pixel of the source
+				img->GenerateAttachment( bw, bh, GL_RGBA16F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
 				fbo->Init( bw, bh );
 				fbo->AddColorRenderTexture( 0, img, 0 );
 			}
@@ -603,31 +544,8 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 		// make sure FBO generator is called now, so that the image data is allocated
 		silhouetteFbo[i]->Bind();
 	}
-	for ( int i = 0; i < 2; i++ ) {
-		smoothImage[i] = globalImages->ImageScratch( i == 0 ? "Stencil Silhouette Smooth A" : "Stencil Silhouette Smooth B" );
-		idImageScratch *img = smoothImage[i];
-		smoothFbo[i] = frameBuffers->CreateFromGenerator( i == 0 ? "stencil_silhouette_smooth_a" : "stencil_silhouette_smooth_b",
-			[img, bw, bh]( FrameBuffer *fbo ) {
-				// RGBA32F: xyz = (far distance * mask, near distance * mask, mask), blurred
-				img->GenerateAttachment( bw, bh, GL_RGBA32F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
-				fbo->Init( bw, bh );
-				fbo->AddColorRenderTexture( 0, img, 0 );
-			}
-		);
-		smoothFbo[i]->Bind();
-	}
 	frameBuffers->currentRenderFbo->Bind();
 
-	smoothPrepShader = programManager->LoadFromFiles(
-		"stencil_sdist_prep",
-		"fullscreen_tri.vert.glsl",
-		"stages/stencil/stencil_sdist_prep.frag.glsl"
-	);
-	smoothBlurShader = programManager->LoadFromFiles(
-		"stencil_sdist_blur",
-		"fullscreen_tri.vert.glsl",
-		"stages/stencil/stencil_sdist_blur.frag.glsl"
-	);
 	silhouetteShader = programManager->LoadFromFiles(
 		"stencil_sdist",
 		"stages/stencil/stencil_sdist.vert.glsl",
@@ -646,7 +564,6 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor ) {
 	silhouetteFilled = false;
 	silhouetteResult = nullptr;
-	smoothResult = nullptr;
 	if ( viewDef->IsLightGem() || !r_softShadowsQuality.GetBool() || !r_softShadowsPenumbraBuffer.GetBool() || !r_softShadowsSilhouette.GetBool() )
 		return;
 	if ( R_SoftShadowsWedgeMode() || r_shadows.GetInteger() != 1 )
@@ -700,7 +617,7 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	qglViewport( 0, 0, bufW, bufH );
 	qglEnable( GL_SCISSOR_TEST );
 	qglScissor( x, y, w, h );
-	const float init[4] = { 6e4f, 6e4f, 1e9f, 1e9f };
+	const float init[4] = { 3e4f, 3e4f, -1.0f, -1.0f };
 	qglClearBufferfv( GL_COLOR, 0, init );
 
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
@@ -743,49 +660,6 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 		}
 	}
 	qglBlendEquation( GL_FUNC_ADD );
-
-	// 1b. mean silhouette distance of the boundary pixels nearby: premultiply by the mask, blur (normalized convolution), the pre-pass divides
-	if ( smoothPx > 0 && smoothFbo[0] && smoothFbo[1] && smoothPrepShader && smoothBlurShader ) {
-		GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
-		smoothFbo[0]->BindDraw();
-		qglViewport( 0, 0, bufW, bufH );
-		qglEnable( GL_SCISSOR_TEST );
-		qglScissor( x, y, w, h );
-		smoothPrepShader->Activate();
-		SilhouettePrepUniforms *pr = smoothPrepShader->GetUniformGroup<SilhouettePrepUniforms>();
-		pr->src.Set( 0 );
-		GL_SelectTexture( 0 );
-		silhouetteImage[0]->Bind();
-		RB_DrawFullScreenTri();
-
-		const float sigma = idMath::Fmax( 0.5f * float( smoothPx ) / float( div ), 0.75f );
-		const float stepPx = idMath::Fmax( 1.0f, 0.6f * sigma );
-		smoothBlurShader->Activate();
-		SilhouetteBlurUniforms *bu = smoothBlurShader->GetUniformGroup<SilhouetteBlurUniforms>();
-		bu->src.Set( 0 );
-		bu->depthTexture.Set( 1 );
-		bu->projectionMatrix.Set( viewDef->projectionMatrix );
-		bu->step.Set( stepPx );
-		bu->sigma.Set( sigma );
-		bu->div.Set( div );
-		GL_SelectTexture( 1 );
-		globalImages->currentDepthImage->Bind();
-		for ( int pass = 0; pass < 2; pass++ ) {
-			smoothFbo[1 - pass]->BindDraw();
-			qglViewport( 0, 0, bufW, bufH );
-			qglEnable( GL_SCISSOR_TEST );
-			qglScissor( x, y, w, h );
-			GL_SelectTexture( 0 );
-			smoothImage[pass]->Bind();
-			bu->dirX.Set( pass == 0 ? 1 : 0 );
-			bu->dirY.Set( pass == 0 ? 0 : 1 );
-			RB_DrawFullScreenTri();
-		}
-		smoothResult = smoothImage[0];
-		GL_SelectTexture( 1 );
-		globalImages->currentDepthImage->Bind();
-		GL_SelectTexture( 0 );
-	}
 
 	// 2. jump flooding: the result of every pass is read by the next one
 	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
@@ -834,26 +708,24 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 idCVar r_softShadowsWedgeRadiusScale( "r_softShadowsLightRadiusScale", "0.06", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 "Physical light radius (world units) = r_softShadowsRadius * this. Shared by the analytic wedges and the filtered stencil shadows (SSABSS): both use width = radius * gap / (lightDist - gap)"
 );
-idCVar r_stencilSoftWidthScale( "r_stencilSoftWidthScale", "0.6", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"soft stencil shadows (r_shadows 1 and the fallback of 3): multiplies the blur radius so that r_softShadowsRadius gives the same look as the wedges (measured: 0.6)" );
-idCVar r_shadowMapScreenSoftWidthScale( "r_shadowMapScreenSoftWidthScale", "0.5", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"r_shadowMapScreenSoft: multiplies the blur radius so that r_softShadowsRadius gives the same look as the wedges (measured: 0.5, a disk blur is twice as wide as its radius)" );
+idCVar r_stencilSoftWidthScale( "r_stencilSoftWidthScale", "1.0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"soft stencil shadows (r_shadows 1 and the fallback of 3): scale multiplier for the SSPCSS physical penumbra width (1.0 = physical match to penumbra wedges)" );
+idCVar r_shadowMapScreenSoftWidthScale( "r_shadowMapScreenSoftWidthScale", "1.0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"r_shadowMapScreenSoft: scale multiplier for the SSPCSS physical penumbra width (1.0 = physical match to penumbra wedges)" );
 idCVar r_softShadowsPenumbraCap( "r_softShadowsPenumbraCap", "0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 	"screen-space soft shadows (stencil, shadow maps): 0 = penumbra width is the physical one (as in wedges), limited only by the max blur in pixels; "
-	"> 0 = also clamp it to the old fitted cap multiplied by this value (1 = old behavior)" );
+	"> 0 = also clamp it to a distance-proportional cap scaled by this value" );
 idCVar r_softShadowsViewHalfDist( "r_softShadowsViewHalfDist", "0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 	"screen-space soft shadows (stencil, shadow maps): shadows get harder farther from the viewer, the blur is halved at this distance (units) and shrinks further beyond it. 0 = off" );
-idCVar r_softShadowsScreenMinBlurPx( "r_softShadowsScreenMinBlurPx", "3.4", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"screen-space soft shadows (stencil, shadow maps): blur radius in pixels at 1080p (scaled with the resolution) which is combined with the physical penumbra, see r_softShadowsScreenBlurQuad. "
-	"The wedges use r_softShadowsWedgeMinBlur (3.1) for the same purpose; a screen-space disk blur needs a larger radius for the same transition width (captures: 2 px gave 2.2-2.8 px wide edges against 4.2 of the wedges)" );
-idCVar r_softShadowsOverlapDarken( "r_softShadowsOverlapDarken", "0.5", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"soft stencil shadows (r_shadows 1): the stencil value above 128 counts the shadow volumes covering a pixel. A tap covered by c volumes counts as 1 + this * (c - 1) shadowed taps, "
-	"so the penumbra around overlapping shadows is darker (darkest wins). 0 = a tap is just shadowed or lit (old behavior)" );
+idCVar r_softShadowsScreenMinBlurPx( "r_softShadowsScreenMinBlurPx", "3.1", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"screen-space soft shadows (stencil, shadow maps): minimum blur width in pixels at 1080p (scaled with resolution), added in quadrature to the physical penumbra to match wedges." );
+idCVar r_softShadowsOverlapDarken( "r_softShadowsOverlapDarken", "0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"legacy SSABSS overlap boost (0 = clean min blending across same-light overlaps)" );
 idCVar r_softShadowsScreenBlurQuad( "r_softShadowsScreenBlurQuad", "1", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"screen-space soft shadows (stencil, shadow maps): 1 = the physical penumbra and the pixel blur add up in quadrature (as in the wedges), 0 = the pixel blur is only a floor (old behavior), in between = mix" );
+	"screen-space soft shadows (stencil, shadow maps): 1 = the physical penumbra and the pixel blur add up in quadrature (as in the wedges), 0 = the pixel blur is only a floor, in between = mix" );
 
-idCVar r_softShadowsBlockerSteps( "r_softShadowsBlockerSteps", "12", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"stencil soft shadows: number of depth buffer taps of the blocker search (0 = from r_softShadowsQuality, 4..8). Captures showed the default search finds the blocker at only ~10% of the penumbra pixels" );
+idCVar r_softShadowsBlockerSteps( "r_softShadowsBlockerSteps", "0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
+	"stencil soft shadows: number of depth buffer taps of the blocker search (0 = automatic from r_softShadowsQuality, 4..16)." );
 idCVar r_softShadowsBlockerCone( "r_softShadowsBlockerCone", "0.4", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 	"stencil soft shadows: scale of the cone angle of the blocker search (smaller = taps stay closer to the ray towards the light, find thin blockers more often). 0 = 1" );
 idCVar r_softShadowsBlockerMerge( "r_softShadowsBlockerMerge", "3", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,

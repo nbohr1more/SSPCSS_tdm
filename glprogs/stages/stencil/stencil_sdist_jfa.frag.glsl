@@ -26,7 +26,7 @@ out vec4 FragColor;
 void main() {
 	ivec2 p = ivec2( gl_FragCoord.xy );
 	ivec2 sz = textureSize( u_src, 0 );
-	vec4 best = vec4( 6e4, 6e4, 0.0, 0.0 );
+	vec4 best = vec4( 3e4, 3e4, -1.0, -1.0 );
 	float bestD2 = 1e30;
 	for ( int j = -1; j <= 1; ++j ) {
 		for ( int i = -1; i <= 1; ++i ) {
@@ -34,7 +34,7 @@ void main() {
 			if ( q.x < 0 || q.y < 0 || q.x >= sz.x || q.y >= sz.y )
 				continue;
 			vec4 v = texelFetch( u_src, q, 0 );
-			if ( v.r >= 5e4 )
+			if ( v.r >= 2.5e4 || v.b < 0.0 )
 				continue;
 			if ( u_first != 0 )
 				v.g = -v.g;

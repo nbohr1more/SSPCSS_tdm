@@ -339,7 +339,7 @@ static void WriteShadowCapture( const viewDef_t *viewDef, const viewLight_t *vLi
 	json += "\t\"note\": \"casters are in the model pose (GPU skinned models are not deformed); ambient_tris of surfaces with shadow volumes or shadow map triangles\",\n";
 	static const char *cvarNames[] = {
 		"r_shadows", "r_softShadowsQuality", "r_softShadowsRadius", "r_softShadowsLightRadiusScale", "r_stencilSoftWidthScale", "r_shadowMapScreenSoftWidthScale",
-		"r_softShadowsPenumbraCap", "r_softShadowsViewHalfDist", "r_softShadowsScreenMinBlurPx", "r_softShadowsScreenBlurQuad", "r_softShadowsOverlapDarken", "r_softShadowsBlockerSteps", "r_softShadowsBlockerCone", "r_softShadowsBlockerBias", "r_softShadowsBlockerRelax", "r_softShadowsBlockerMerge", "r_softShadowsSilhouette", "r_softShadowsSilhouetteBand", "r_softShadowsSilhouetteReach", "r_softShadowsSilhouetteFlood", "r_softShadowsSilhouetteSmooth", "r_softShadowsSilhouetteCloseDist", "r_softShadowsSilhouetteCloseDiff", "r_softShadowsSilhouetteClosePx", "r_softShadowsSilhouetteJitter", "r_softShadowsSilhouetteJitterTail", "r_softShadowsSilhouetteJitterNear", "r_softShadowsSilhouetteSelfBias", "r_softShadowsSilhouetteDiv", "r_softShadowsScreenFallback", "r_softShadowsScreenFarBlend", "r_stencilSoftMaxBlur", "r_softShadowsWedgeMinBlur",
+		"r_softShadowsPenumbraCap", "r_softShadowsViewHalfDist", "r_softShadowsScreenMinBlurPx", "r_softShadowsScreenBlurQuad", "r_softShadowsOverlapDarken", "r_softShadowsBlockerSteps", "r_softShadowsBlockerCone", "r_softShadowsBlockerBias", "r_softShadowsBlockerRelax", "r_softShadowsSilhouette", "r_softShadowsSilhouetteBand", "r_softShadowsSilhouetteReach", "r_softShadowsSilhouetteFlood", "r_softShadowsSilhouetteSmooth", "r_softShadowsSilhouetteCloseDist", "r_softShadowsSilhouetteCloseDiff", "r_softShadowsSilhouetteClosePx", "r_softShadowsSilhouetteSelfBias", "r_softShadowsSilhouetteDiv", "r_softShadowsScreenFallback", "r_softShadowsScreenFarBlend", "r_stencilSoftMaxBlur", "r_softShadowsWedgeMinBlur",
 		"r_softShadowsWedgeMinAngle", "r_softShadowsWedgeFallback", "r_softShadowsWedgeFallbackInner", "r_softShadowsWedgeLodDist", "r_softShadowsWedgeSelfBias",
 		"r_shadowMapScreenSoft", "r_shadowMapScreenSoftTaps", "r_shadowMapScreenSoftSearch", "r_shadowMapSize", "r_shadowMapMinBlurTexels", "r_softShadowsFilter", "r_softShadowsDisk",
 		"r_fboColorBits", "r_multiSamples", "r_fboResolution"
@@ -405,6 +405,7 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 	const bool useWedge = useShadowFbo && R_SoftShadowsWedgeMode() > 0;
 	// soft shadows: find blockers once per pixel (or clear wedge delta buffer), interactions use the result
 	interactionStage.penumbraImage = nullptr;
+	interactionStage.ResetScreenSoftCache();
 	stencilShadowStage.ResetPenumbraBuffer();
 	stencilShadowStage.ResetSilhouetteBuffer();
 	stencilShadowStage.ResetWedgeBuffer();

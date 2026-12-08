@@ -41,6 +41,7 @@ public:
 	// soft stencil shadows: penumbra pre-pass result for the current light (null = not available)
 	idImage *penumbraImage = nullptr;
 	bool shadowCaptureMode = false;	// r_shadowCapture: interactions output the shadow term only
+	void ResetScreenSoftCache() { screenSoftCachedLight = nullptr; }
 
 private:
 	struct Uniforms;
@@ -54,18 +55,26 @@ private:
 	idList<idVec2> poissonSamples;
 	idList<idVec2> maskPoisson;	// sparse samples of the shadow map mask pass
 
-	// screen-space soft shadows of shadow maps (r_shadowMapScreenSoft): mask pass + SSABSS filter pass
+	// Unified separable SSPCSS pipeline (for both stencil r_shadows 1 and shadow maps r_shadows 2):
+	// Pass 1 (shadow maps only): maskShader -> maskImage (RGBA16F: hardNear, hardFar, dNear, dFar)
+	// Pass 2 (H): blurHMapShader / blurHStencilShader -> blurHImage (RGBA16F: horizNear, horizFar, sigmaNearY, sigmaFarY)
+	// Pass 3 (V): blurVShader -> softImage (RG16F: min(litNear, litFar), dFar)
 	GLSLProgram *maskShader = nullptr;
-	GLSLProgram *filterShader = nullptr;
-	idImageScratch *maskImage = nullptr;		// R = hard shadow, G = blocker gap
-	idImageScratch *softImage = nullptr;		// R = filtered shadow coefficient
+	GLSLProgram *blurHMapShader = nullptr;
+	GLSLProgram *blurHStencilShader = nullptr;
+	GLSLProgram *blurVShader = nullptr;
+	idImageScratch *maskImage = nullptr;
+	idImageScratch *blurHImage = nullptr;
+	idImageScratch *softImage = nullptr;
 	FrameBuffer *maskFbo = nullptr;
+	FrameBuffer *blurHFbo = nullptr;
 	FrameBuffer *softFbo = nullptr;
 	int screenSoftWidth = -1, screenSoftHeight = -1;
 	bool screenSoftReady = false;	// soft image holds the current light
+	const viewLight_t *screenSoftCachedLight = nullptr;
 	void ShutdownScreenSoft();
 	void InitScreenSoft( int width, int height );
-	bool FillScreenSoftShadow( const viewDef_t *viewDef, const viewLight_t *vLight );
+	bool FillScreenSoftShadow( const viewDef_t *viewDef, const viewLight_t *vLight, const TiledCustomMipmapStage *stencilShadowMipmaps );
 
 	const viewDef_t *viewDef = nullptr;
 	const viewLight_t *vLight = nullptr;
