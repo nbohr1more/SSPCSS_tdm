@@ -38,8 +38,9 @@ public:
 
 	void DrawInteractions( const viewDef_t *viewDef, const viewLight_t *vLight, DrawSurfaceList list, const TiledCustomMipmapStage *stencilShadowMipmaps );
 
-	// soft stencil shadows: penumbra pre-pass result for the current light (null = not available)
+	// r_shadows 3 wedges buffer (null = not available); r_shadows 1 half-res JFA silhouette distances
 	idImage *penumbraImage = nullptr;
+	idImage *silhouetteImage = nullptr;
 	bool shadowCaptureMode = false;	// r_shadowCapture: interactions output the shadow term only
 	void ResetScreenSoftCache() { screenSoftCachedLight = nullptr; }
 

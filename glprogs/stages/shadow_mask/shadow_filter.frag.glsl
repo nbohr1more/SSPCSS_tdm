@@ -42,43 +42,21 @@ uniform mat4 u_projectionMatrix;
 uniform vec3 u_lightPosView;
 uniform int u_softQuality;
 uniform vec4 u_region;	// inclusive pixel bounds (x1, y1, x2, y2)
-uniform int u_debugMode;
-
-vec3 sspcssViewPosFromUvDepth(mat4 proj, vec2 uv, float depth) {
-	float zEye = depthToZ(proj, depth);
-	vec2 ndc = uv * 2.0 - 1.0;
-	return vec3(
-		(ndc.x + proj[2][0]) * zEye / proj[0][0],
-		(ndc.y + proj[2][1]) * zEye / proj[1][1],
-		-zEye
-	);
-}
 
 #if SSPCSS_PASS == 0
 
 uniform float u_softRadius;
 uniform float u_lightRadiusScale;
 uniform float u_stencilSoftMaxBlur;
-uniform float u_ssabssMinAngle;
-uniform float u_ssabssMinBlurPx;
-uniform float u_ssabssBlurQuad;
-uniform float u_ssabssFallback;
-uniform float u_penumbraCapScale;
-uniform float u_ssabssWidthScale;
-uniform float u_viewHalfDist;
 
 #if SSPCSS_STENCIL
 
 uniform usampler2D u_stencilTexture;
-uniform sampler2D u_penumbraTexture;
-uniform int u_usePenumbra;
+uniform sampler2D u_silhouetteTexture;
+uniform int u_useSilhouette;
 uniform sampler2D u_stencilMipmapsTexture;
 uniform ivec2 u_stencilMipmapsLevel;
 uniform vec4 u_stencilMipmapsScissor;
-uniform float u_ssabssBlockerSteps;
-uniform float u_ssabssBlockerCone;
-uniform float u_ssabssBlockerBias;
-uniform float u_ssabssBlockerRelax;
 
 float sspcssIGN(vec2 pixelPos) {
 	vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
@@ -97,7 +75,14 @@ vec2 sspcssContactBlockerDist(
 
 	float minBlockerDist = 1e9;
 	float maxBlockerDist = 0.0;
-	float coneTan = clamp(lightRadius / max(rawLightDist, 8.0), 0.04, 0.25) * (u_ssabssBlockerCone > 0.0 ? u_ssabssBlockerCone : 1.0);
+	float coneTan = clamp(lightRadius / max(rawLightDist, 8.0), 0.04, 0.25) * 0.4;
+
+	float invP00 = 1.0 / proj[0][0];
+	float invP11 = 1.0 / proj[1][1];
+	float p20 = proj[2][0];
+	float p21 = proj[2][1];
+	float p22 = proj[2][2];
+	float p32 = proj[3][2];
 
 	for (int i = 0; i < steps; i++) {
 		float frac = (float(i) + noise) / float(steps);
@@ -114,20 +99,20 @@ vec2 sspcssContactBlockerDist(
 			continue;
 
 		float sceneDepth = textureLod(depthTex, uv, 0.0).r;
-		vec3 B_v = sspcssViewPosFromUvDepth(proj, uv, sceneDepth);
+		float zEye = p32 / min(p22 + (2.0 * sceneDepth - 1.0), -1e-5);
+		vec2 ndc = uv * 2.0 - 1.0;
+		vec3 B_v = vec3((ndc.x + p20) * zEye * invP00, (ndc.y + p21) * zEye * invP11, -zEye);
 
-		float dz = (-Q_v.z) - (-B_v.z);
-		float bias = (0.012 * (-P_v.z) + 0.04 * t) * (u_ssabssBlockerBias > 0.0 ? u_ssabssBlockerBias : 1.0);
+		float dz = (-Q_v.z) - zEye;
+		float bias = 0.006 * (-P_v.z) + 0.02 * t;
 		vec3 diff = B_v - P_v;
 		float dist3D = length(diff);
 
 		if (dz > bias && dist3D < maxSearchDist) {
 			float along = dot(L_dir, diff);
-			bool relax = u_ssabssBlockerRelax > 0.0;
-			if (dot(N_v, diff) > 0.08 * dist3D && along > (relax ? 0.15 : 0.5) * dist3D) {
-				float dd = relax ? along : dist3D;
-				minBlockerDist = min(minBlockerDist, dd);
-				maxBlockerDist = max(maxBlockerDist, dd);
+			if (dot(N_v, diff) > 0.08 * dist3D && along > 0.15 * dist3D) {
+				minBlockerDist = min(minBlockerDist, along);
+				maxBlockerDist = max(maxBlockerDist, along);
 			}
 		}
 	}
@@ -157,8 +142,20 @@ void main() {
 	vec2 uv = gl_FragCoord.xy * pixSize;
 	ivec2 pix = ivec2(gl_FragCoord.xy);
 
+	float invP00 = 1.0 / u_projectionMatrix[0][0];
+	float invP11 = 1.0 / u_projectionMatrix[1][1];
+	float p20 = u_projectionMatrix[2][0];
+	float p21 = u_projectionMatrix[2][1];
+	float p22 = u_projectionMatrix[2][2];
+	float p32 = u_projectionMatrix[3][2];
+
 	float depth = texelFetch(u_depthTexture, pix, 0).r;
-	vec3 P_v = sspcssViewPosFromUvDepth(u_projectionMatrix, uv, min(depth, 0.999999));
+	float zC = p32 / min(p22 + (2.0 * min(depth, 0.999999) - 1.0), -1e-5);
+	vec2 ndc = uv * 2.0 - 1.0;
+	float xSlope = (ndc.x + p20) * invP00;
+	float ySlope = (ndc.y + p21) * invP11;
+	vec3 P_v = vec3(xSlope * zC, ySlope * zC, -zC);
+
 	// Uniform control flow normal reconstruction before any early return
 	vec3 N_v = cross(dFdx(P_v), dFdy(P_v));
 	if (depth >= 1.0) {
@@ -210,46 +207,74 @@ void main() {
 #if SSPCSS_STENCIL
 	uint stC = texelFetch(u_stencilTexture, pix, 0).r;
 	float gapPrimC = -1.0;
-	if (u_usePenumbra != 0) {
-		vec3 pen = texelFetch(u_penumbraTexture, pix, 0).rgb;
-		dNear = pen.r;
-		dFar = pen.g;
-		gapPrimC = pen.b;
-	} else {
+	dNear = -1.0;
+	dFar = -1.0;
+	ivec2 silMax = ivec2(0);
+	if (u_useSilhouette != 0) {
+		silMax = textureSize(u_silhouetteTexture, 0) - ivec2(1);
+		ivec2 silPix = clamp(pix / 2, ivec2(0), silMax);
+		vec4 silC = texelFetch(u_silhouetteTexture, silPix, 0);
+		if (silC.r < 2.5e4) {
+			gapPrimC = max(rawLightDist - silC.g, 0.05);
+			// Compact 4-tap post-JFA bilateral centroid (+/- 5 half-res texels = +/- 10 full-res px)
+			const ivec2 centOffs[5] = ivec2[5](
+				ivec2(0, 0), ivec2(-5, -5), ivec2(5, -5), ivec2(-5, 5), ivec2(5, 5)
+			);
+			float zBand = 0.02 * zC + 0.5;
+			float sumN = 0.0;
+			float sumF = 0.0;
+			float cnt = 0.0;
+			for (int k = 0; k < 5; ++k) {
+				ivec2 sp = clamp(silPix + centOffs[k], ivec2(0), silMax);
+				vec4 sk = (k == 0) ? silC : texelFetch(u_silhouetteTexture, sp, 0);
+				if (sk.r >= 2.5e4)
+					continue;
+				if (k > 0) {
+					ivec2 dp = clamp(pix + centOffs[k] * 2, regMin, regMax);
+					float dTap = texelFetch(u_depthTexture, dp, 0).r;
+					if (dTap >= 1.0)
+						continue;
+					float zTap = p32 / min(p22 + (2.0 * dTap - 1.0), -1e-5);
+					if (abs(zTap - zC) > zBand)
+						continue;
+				}
+				float gF = rawLightDist - sk.r;
+				if (gF <= 0.05)
+					continue;
+				float gN = max(rawLightDist - sk.g, 0.05);
+				sumN += gN;
+				sumF += max(gF, gN);
+				cnt += 1.0;
+			}
+			if (cnt > 0.0) {
+				dNear = sumN / cnt;
+				dFar = sumF / cnt;
+			}
+		}
+	}
+	if (dNear < 0.0) {
 		float ign2 = sspcssIGN(gl_FragCoord.xy + vec2(5.588238, 5.588238));
 		float maxSearchDist = min(52.0, rawLightDist * 0.75);
-		int blockerSteps = u_ssabssBlockerSteps > 0.0 ? clamp(int(u_ssabssBlockerSteps), 1, 32) : clamp(u_softQuality / 2, 4, 16);
+		int blockerSteps = clamp(u_softQuality / 2, 4, 12);
 		vec2 uvMin = (vec2(regMin) + 0.5) * pixSize;
 		vec2 uvMax = (vec2(regMax) + 0.5) * pixSize;
 		vec2 occ = sspcssContactBlockerDist(
 			u_depthTexture, u_projectionMatrix,
 			P_v, N_v, L_dir, rawLightDist,
-			u_softRadius * u_lightRadiusScale, maxSearchDist, ign2, blockerSteps,
+			max(u_softRadius * u_lightRadiusScale, 0.1), maxSearchDist, ign2, blockerSteps,
 			uvMin, uvMax
 		);
 		dNear = occ.x;
 		dFar = occ.y;
-		gapPrimC = occ.x;
+		if (gapPrimC < 0.0)
+			gapPrimC = occ.x;
 	}
 	hardNearC = (stC <= 128u) ? 1.0 : 0.0;
 	hardFarC = evalStencilHardFar(stC, gapPrimC, dFar);
 #else
 	vec4 maskC = texelFetch(u_maskTexture, pix, 0);
-	if (u_debugMode == 1) {
-		FragColor = vec4(maskC.r, maskC.r, 0.0, 0.0);
-		return;
-	}
-	if (u_debugMode == 2) {
-		float dg = maskC.a < 0.0 ? 0.0 : clamp(maskC.a / 50.0, 0.02, 1.0);
-		FragColor = vec4(dg, dg, 0.0, 0.0);
-		return;
-	}
 	if (maskC.r > 0.999 && maskC.a < 0.0) {
 		FragColor = vec4(1.0, 1.0, 0.0, 0.0);
-		return;
-	}
-	if (u_debugMode == 3) {
-		FragColor = vec4(0.0, 0.0, 0.0, 0.0);
 		return;
 	}
 	hardNearC = maskC.r;
@@ -258,46 +283,30 @@ void main() {
 	dFar = maskC.a;
 #endif
 
-	// Physical penumbra radius matching penumbra wedges: w = max(R, minAngle * blockerZ) * gap / blockerZ
-	float lrPhys = u_softRadius * u_lightRadiusScale;
-	float pixelWorldSize = abs(P_v.z) * 2.0 / (u_projectionMatrix[1][1] * texSize.y);
-	float minWorldBlur = u_ssabssMinBlurPx * (texSize.y / 1080.0) * pixelWorldSize;
+	// Pure PCSS penumbra width: w = lrPhys * gap / blockerZ, where lrPhys = r_softShadowsRadius * r_softShadowsLightRadiusScale
+	float lrPhys = max(u_softRadius * u_lightRadiusScale, 0.0);
+	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
+	float minWorldBlur = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float wNear, wFar;
 	if (dNear >= 0.0) {
 		float dFarEff = max(dFar, dNear);
-		float bZN = max(rawLightDist - dNear, 0.25 * rawLightDist);
-		float bZF = max(rawLightDist - dFarEff, 0.25 * rawLightDist);
-		float lrN = max(lrPhys, u_ssabssMinAngle * bZN) * u_ssabssWidthScale;
-		float lrF = max(lrPhys, u_ssabssMinAngle * bZF) * u_ssabssWidthScale;
-		wNear = lrN * dNear / bZN;
-		wFar  = lrF * dFarEff / bZF;
+		float bZN = max(rawLightDist - dNear, max(lrPhys, 0.05 * rawLightDist));
+		float bZF = max(rawLightDist - dFarEff, max(lrPhys, 0.05 * rawLightDist));
+		wNear = lrPhys * dNear / bZN;
+		wFar  = lrPhys * dFarEff / bZF;
 	} else {
 #if SSPCSS_STENCIL
-		float fbRange = min(clamp(0.25 * rawLightDist, 52.0, 140.0), rawLightDist * 0.75);
-		float dFb = 0.75 * fbRange * max(u_ssabssFallback, 0.0);
-		float bZFb = max(rawLightDist - dFb, 0.25 * rawLightDist);
-		float lrFb = max(lrPhys, u_ssabssMinAngle * bZFb) * u_ssabssWidthScale;
-		wNear = wFar = lrFb * dFb / bZFb;
+		float dFb = 0.75 * min(clamp(0.25 * rawLightDist, 52.0, 140.0), rawLightDist * 0.75);
+		float bZFb = max(rawLightDist - dFb, max(lrPhys, 0.05 * rawLightDist));
+		wNear = wFar = lrPhys * dFb / bZFb;
 #else
 		wNear = wFar = 0.0;
 #endif
 	}
 
-	float quadW = clamp(u_ssabssBlurQuad, 0.0, 1.0);
-	wNear = max(mix(wNear, sqrt(wNear * wNear + minWorldBlur * minWorldBlur), quadW), minWorldBlur);
-	wFar  = max(mix(wFar,  sqrt(wFar  * wFar  + minWorldBlur * minWorldBlur), quadW), minWorldBlur);
-
-	if (u_penumbraCapScale > 0.0) {
-		float capW = u_penumbraCapScale * max(0.03 * lrPhys * u_ssabssWidthScale * rawLightDist, minWorldBlur);
-		wNear = min(wNear, capW);
-		wFar  = min(wFar,  capW);
-	}
-	if (u_viewHalfDist > 0.0) {
-		float vScale = 1.0 / (1.0 + max(-P_v.z, 0.0) / u_viewHalfDist);
-		wNear *= vScale;
-		wFar  *= vScale;
-	}
+	wNear = sqrt(wNear * wNear + minWorldBlur * minWorldBlur);
+	wFar  = sqrt(wFar  * wFar  + minWorldBlur * minWorldBlur);
 
 	// Gaussian standard deviation matching circular disk 10%-90% penumbra transition width
 	float sigmaNearW = 0.608 * wNear;
@@ -313,8 +322,7 @@ void main() {
 	vec3 unitAlong = alongDirW / max(NdotL, 0.25);
 	vec3 unitOrtho = orthoDirW;
 
-	vec2 ndc = uv * 2.0 - 1.0;
-	float invW = 1.0 / max(-P_v.z, 1e-3);
+	float invW = 1.0 / max(zC, 1e-3);
 	vec3 pRow3 = vec3(u_projectionMatrix[0][3], u_projectionMatrix[1][3], u_projectionMatrix[2][3]);
 	vec2 pxPerAlong = ((mat3(u_projectionMatrix) * unitAlong).xy - ndc * dot(pRow3, unitAlong)) * (0.5 * invW * texSize);
 	vec2 pxPerOrtho = ((mat3(u_projectionMatrix) * unitOrtho).xy - ndc * dot(pRow3, unitOrtho)) * (0.5 * invW * texSize);
@@ -344,11 +352,11 @@ void main() {
 	float sumWFar  = 1.0;
 
 	float radiusPx = ceil(2.5 * sigmaMaxX);
-	int maxHalfTaps = clamp(u_softQuality, 4, 24);
+	int maxHalfTaps = clamp((u_softQuality * 2 + 2) / 3, 4, 16);
 	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
 	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
 
-	float zTol = 0.5 + 0.015 * (-P_v.z) + 0.03 * wFar;
+	float zTol = 0.5 + 0.015 * zC + 0.03 * wFar;
 	float inv2ZTol2 = 0.5 / (zTol * zTol);
 
 	for (int i = 1; i <= halfTaps; ++i) {
@@ -362,8 +370,9 @@ void main() {
 			float dQ = texelFetch(u_depthTexture, q, 0).r;
 			if (dQ >= 1.0)
 				continue;
-			vec2 uvQ = (vec2(q) + 0.5) * pixSize;
-			vec3 Q_v = sspcssViewPosFromUvDepth(u_projectionMatrix, uvQ, dQ);
+			float zQ = p32 / min(p22 + (2.0 * dQ - 1.0), -1e-5);
+			float ndcQx = (float(q.x) + 0.5) * pixSize.x * 2.0 - 1.0;
+			vec3 Q_v = vec3((ndcQx + p20) * zQ * invP00, ySlope * zQ, -zQ);
 			float planeDist = abs(dot(N_v, Q_v - P_v));
 			float wBilat = exp(-(planeDist * planeDist) * inv2ZTol2);
 			if (wBilat < 1e-4)
@@ -373,7 +382,12 @@ void main() {
 #if SSPCSS_STENCIL
 			uint stQ = texelFetch(u_stencilTexture, q, 0).r;
 			hN = (stQ <= 128u) ? 1.0 : 0.0;
-			float gapPrimQ = (stQ == 129u && u_usePenumbra != 0) ? texelFetch(u_penumbraTexture, q, 0).b : -1.0;
+			float gapPrimQ = -1.0;
+			if (stQ == 129u && u_useSilhouette != 0) {
+				vec2 silQ = texelFetch(u_silhouetteTexture, clamp(q / 2, ivec2(0), silMax), 0).rg;
+				if (silQ.r < 2.5e4)
+					gapPrimQ = max(length(u_lightPosView - Q_v) - silQ.g, 0.05);
+			}
 			hF = evalStencilHardFar(stQ, gapPrimQ, dFar);
 #else
 			vec2 mQ = texelFetch(u_maskTexture, q, 0).rg;
@@ -406,8 +420,20 @@ void main() {
 	vec2 uv = gl_FragCoord.xy * pixSize;
 	ivec2 pix = ivec2(gl_FragCoord.xy);
 
+	float invP00 = 1.0 / u_projectionMatrix[0][0];
+	float invP11 = 1.0 / u_projectionMatrix[1][1];
+	float p20 = u_projectionMatrix[2][0];
+	float p21 = u_projectionMatrix[2][1];
+	float p22 = u_projectionMatrix[2][2];
+	float p32 = u_projectionMatrix[3][2];
+
 	float depth = texelFetch(u_depthTexture, pix, 0).r;
-	vec3 P_v = sspcssViewPosFromUvDepth(u_projectionMatrix, uv, min(depth, 0.999999));
+	float zC = p32 / min(p22 + (2.0 * min(depth, 0.999999) - 1.0), -1e-5);
+	vec2 ndc = uv * 2.0 - 1.0;
+	float xSlope = (ndc.x + p20) * invP00;
+	float ySlope = (ndc.y + p21) * invP11;
+	vec3 P_v = vec3(xSlope * zC, ySlope * zC, -zC);
+
 	// Uniform control flow normal reconstruction before any early return
 	vec3 N_v = cross(dFdx(P_v), dFdy(P_v));
 	if (depth >= 1.0) {
@@ -421,8 +447,14 @@ void main() {
 
 	float diagGap = -1.0;
 	if (u_hasDiag != 0) {
-		vec4 dg = texelFetch(u_diagTexture, pix, 0);
-		diagGap = u_isStencil != 0 ? dg.g : dg.a;
+		if (u_isStencil != 0) {
+			ivec2 silMax = textureSize(u_diagTexture, 0) - ivec2(1);
+			vec2 sil = texelFetch(u_diagTexture, clamp(pix / 2, ivec2(0), silMax), 0).rg;
+			if (sil.r < 2.5e4)
+				diagGap = max(length(u_lightPosView - P_v) - sil.r, 0.0);
+		} else {
+			diagGap = texelFetch(u_diagTexture, pix, 0).a;
+		}
 	}
 
 	vec4 centerH = texelFetch(u_blurHTexture, pix, 0);
@@ -450,13 +482,13 @@ void main() {
 	float sumWFar  = 1.0;
 
 	float radiusPx = ceil(2.5 * sigmaMaxY);
-	int maxHalfTaps = clamp(u_softQuality, 4, 24);
+	int maxHalfTaps = clamp((u_softQuality * 2 + 2) / 3, 4, 16);
 	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
 	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
 
-	float pixelWorldSize = abs(P_v.z) * 2.0 / (u_projectionMatrix[1][1] * texSize.y);
+	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
 	float wApprox = (sigmaMaxY / 0.608) * pixelWorldSize;
-	float zTol = 0.5 + 0.015 * (-P_v.z) + 0.03 * wApprox;
+	float zTol = 0.5 + 0.015 * zC + 0.03 * wApprox;
 	float inv2ZTol2 = 0.5 / (zTol * zTol);
 
 	for (int i = 1; i <= halfTaps; ++i) {
@@ -470,8 +502,9 @@ void main() {
 			float dQ = texelFetch(u_depthTexture, q, 0).r;
 			if (dQ >= 1.0)
 				continue;
-			vec2 uvQ = (vec2(q) + 0.5) * pixSize;
-			vec3 Q_v = sspcssViewPosFromUvDepth(u_projectionMatrix, uvQ, dQ);
+			float zQ = p32 / min(p22 + (2.0 * dQ - 1.0), -1e-5);
+			float ndcQy = (float(q.y) + 0.5) * pixSize.y * 2.0 - 1.0;
+			vec3 Q_v = vec3(xSlope * zQ, (ndcQy + p21) * zQ * invP11, -zQ);
 			float planeDist = abs(dot(N_v, Q_v - P_v));
 			float wBilat = exp(-(planeDist * planeDist) * inv2ZTol2);
 			if (wBilat < 1e-4)

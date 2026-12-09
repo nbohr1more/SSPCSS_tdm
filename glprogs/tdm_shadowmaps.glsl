@@ -20,16 +20,12 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 // 1 = the pattern is rotated by a per-pixel angle (bands become fine noise) and samples are weighted by a tent (smoother penumbra edge)
 uniform float u_softShadowsFilter;
 
-// Physical light radius = r_softShadowsRadius * r_softShadowsLightRadiusScale: shared by wedges, stencil SSPCSS, and shadowmap SSPCSS.
-// Penumbra width = max(radius, minAngle * blockerZ) * gap / blockerZ.
+// Physical light radius = r_softShadowsRadius * r_softShadowsLightRadiusScale: shared by stencil SSPCSS and shadowmap PCSS/SSPCSS.
 uniform float u_lightRadiusScale;
-uniform float u_shadowMapMinAngle;
-uniform float u_shadowMapSearchScale;	// r_shadowMapScreenSoftSearch: scale of the blocker search angle of the screen-space mask pass (0 = 1)
-uniform float u_shadowMapMinBlurTexels;	// r_shadowMapMinBlurTexels
 
 // angle (as seen from the light) of the penumbra of a blocker at blockerZ from the light, gap = distance from the blocker to the receiver
 float softShadowBlurAngle(float radius, float gap, float blockerZ, float lightDist) {
-	return max(radius / max(blockerZ, 1e-4), u_shadowMapMinAngle) * gap / max(lightDist, 1e-4);
+	return (radius / max(blockerZ, max(radius, 1e-4))) * gap / max(lightDist, 1e-4);
 }
 
 // r_shadowMapCullFront: the map holds back faces, a pixel is shadowed by a back face up to this share of the normal error margin BEHIND it.
@@ -179,10 +175,8 @@ float computeShadowMapCoefficient(
 	vec3 orthoAxisX = normalize(cross(L, nonCollinear));
 	vec3 orthoAxisY = cross(L, orthoAxisX);
 
-	float searchScale = (u_shadowMapSearchScale > 0.0 ? u_shadowMapSearchScale : 1.0);
-	float searchAngle = clamp(max(3.0 * softRadius / max(lightDist, 10.0), u_shadowMapMinAngle) * searchScale, u_shadowMapMinAngle, 0.35);
-	float minBlurInShadowPixels = max(u_shadowMapMinBlurTexels, 1.0);
-	float minBlurRel = minBlurInShadowPixels / max(secFallAngle * shadowMapResolution, 1.0);
+	float searchAngle = clamp(max(6.0 * softRadius / max(lightDist, 10.0), 0.02), 0.02, 0.35);
+	float minBlurRel = 1.0 / max(secFallAngle * shadowMapResolution, 1.0);
 
 	mat2 patternRot = softShadowsPatternRotation();
 	float minAngle = searchAngle;
@@ -200,7 +194,7 @@ float computeShadowMapCoefficient(
 
 	int searchTaps = clamp(softQuality / 2, 4, softQuality);
 	for (int i = 0; i < searchTaps; i++) {
-		vec2 s = softShadowsDiskSample(u_softShadowsDiskMaps, i, searchTaps);
+		vec2 s = softShadowsDiskSample(i);
 		vec2 sp = (patternRot * s) * length(s);
 		vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 		float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
@@ -234,7 +228,7 @@ float computeShadowMapCoefficient(
 
 	float tapBias = errorMargin * (errorMargin > 0.0 ? 1.5 : 1.0 / 1.5);
 	for (int i = 0; i < softQuality; i++) {
-		vec2 s = softShadowsDiskSample(u_softShadowsDiskMaps, i, softQuality);
+		vec2 s = softShadowsDiskSample(i);
 		vec2 sp = patternRot * s;
 		float sampleWeight = softShadowsSampleWeight(s);
 		wSum += sampleWeight;
@@ -315,12 +309,11 @@ vec4 computeShadowMapHardAndDualGap(
 		vec3 orthoAxisX = normalize(cross(L, nonCollinear));
 		vec3 orthoAxisY = cross(L, orthoAxisX);
 
-		float searchScale = (u_shadowMapSearchScale > 0.0 ? u_shadowMapSearchScale : 1.0);
-		float searchAngle = clamp(max(3.0 * softRadius / max(lightDist, 10.0), u_shadowMapMinAngle) * searchScale, u_shadowMapMinAngle, 0.35);
+		float searchAngle = clamp(max(6.0 * softRadius / max(lightDist, 10.0), 0.02), 0.02, 0.35);
 		mat2 patternRot = softShadowsPatternRotation();
 
 		for (int i = 0; i < softQuality; i++) {
-			vec2 s = softShadowsDiskSample(u_softShadowsDiskMaps, i, softQuality);
+			vec2 s = softShadowsDiskSample(i);
 			vec2 sp = (patternRot * s) * length(s);
 			vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 			float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);

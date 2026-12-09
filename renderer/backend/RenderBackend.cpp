@@ -338,10 +338,9 @@ static void WriteShadowCapture( const viewDef_t *viewDef, const viewLight_t *vLi
 	json += va( "\t\"caster_surfaces\": %d,\n\t\"caster_triangles\": %d,\n\t\"caster_surfaces_without_cpu_geometry\": %d,\n", numSurfaces, numTris, numSkipped );
 	json += "\t\"note\": \"casters are in the model pose (GPU skinned models are not deformed); ambient_tris of surfaces with shadow volumes or shadow map triangles\",\n";
 	static const char *cvarNames[] = {
-		"r_shadows", "r_softShadowsQuality", "r_softShadowsRadius", "r_softShadowsLightRadiusScale", "r_stencilSoftWidthScale", "r_shadowMapScreenSoftWidthScale",
-		"r_softShadowsPenumbraCap", "r_softShadowsViewHalfDist", "r_softShadowsScreenMinBlurPx", "r_softShadowsScreenBlurQuad", "r_softShadowsOverlapDarken", "r_softShadowsBlockerSteps", "r_softShadowsBlockerCone", "r_softShadowsBlockerBias", "r_softShadowsBlockerRelax", "r_softShadowsSilhouette", "r_softShadowsSilhouetteBand", "r_softShadowsSilhouetteReach", "r_softShadowsSilhouetteFlood", "r_softShadowsSilhouetteSmooth", "r_softShadowsSilhouetteCloseDist", "r_softShadowsSilhouetteCloseDiff", "r_softShadowsSilhouetteClosePx", "r_softShadowsSilhouetteSelfBias", "r_softShadowsSilhouetteDiv", "r_softShadowsScreenFallback", "r_softShadowsScreenFarBlend", "r_stencilSoftMaxBlur", "r_softShadowsWedgeMinBlur",
-		"r_softShadowsWedgeMinAngle", "r_softShadowsWedgeFallback", "r_softShadowsWedgeFallbackInner", "r_softShadowsWedgeLodDist", "r_softShadowsWedgeSelfBias",
-		"r_shadowMapScreenSoft", "r_shadowMapScreenSoftTaps", "r_shadowMapScreenSoftSearch", "r_shadowMapSize", "r_shadowMapMinBlurTexels", "r_softShadowsFilter", "r_softShadowsDisk",
+		"r_shadows", "r_softShadowsQuality", "r_softShadowsRadius", "r_softShadowsLightRadiusScale", "r_stencilSoftMaxBlur",
+		"r_softShadowsWedgeMinBlur", "r_softShadowsWedgeMinAngle", "r_softShadowsWedgeFallback", "r_softShadowsWedgeFallbackInner", "r_softShadowsWedgeLodDist", "r_softShadowsWedgeSelfBias",
+		"r_shadowMapScreenSoft", "r_shadowMapSize", "r_softShadowsFilter",
 		"r_fboColorBits", "r_multiSamples", "r_fboResolution"
 	};
 	json += "\t\"cvars\": {\n";
@@ -403,23 +402,23 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 	}
 
 	const bool useWedge = useShadowFbo && R_SoftShadowsWedgeMode() > 0;
-	// soft shadows: find blockers once per pixel (or clear wedge delta buffer), interactions use the result
+	const bool hasShadows = ( vLight->globalShadows || vLight->localShadows );
+	// soft shadows: silhouette distances for SSPCSS (or wedge delta buffer for r_shadows 3)
 	interactionStage.penumbraImage = nullptr;
+	interactionStage.silhouetteImage = nullptr;
 	interactionStage.ResetScreenSoftCache();
-	stencilShadowStage.ResetPenumbraBuffer();
 	stencilShadowStage.ResetSilhouetteBuffer();
 	stencilShadowStage.ResetWedgeBuffer();
-	if ( useWedge && ( vLight->globalShadows || vLight->localShadows ) ) {
+	if ( useWedge && hasShadows ) {
 		stencilShadowStage.ClearWedgeBuffer( viewDef, lightScissor );
 		interactionStage.penumbraImage = stencilShadowStage.GetWedgeImage();
-	} else if ( useShadowFbo && ( vLight->globalShadows || vLight->localShadows ) ) {
+	} else if ( useShadowFbo && hasShadows ) {
 		stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor );
-		stencilShadowStage.FillPenumbraBuffer( viewDef, vLight, lightScissor );
-		interactionStage.penumbraImage = stencilShadowStage.GetPenumbraImage();
+		interactionStage.silhouetteImage = stencilShadowStage.GetSilhouetteImage();
 	}
 
 	// clear the stencil buffer if needed
-	if ( vLight->globalShadows || vLight->localShadows ) {
+	if ( hasShadows ) {
 		backEnd.currentScissor = lightScissor;
 		FB_ApplyScissor();
 
@@ -441,13 +440,17 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 		}
 	}
 
+	const TiledCustomMipmapStage *mipmaps = ( useShadowFbo && !useWedge && hasShadows ) ? &stencilShadowStage.stencilShadowMipmap : nullptr;
 	if ( useShadowFbo ) {
+		if ( !useWedge && !vLight->localShadows && vLight->globalShadows ) {
+			stencilShadowStage.FillStencilShadowMipmaps( viewDef, lightScissor );
+		}
 		frameBuffers->LeaveShadowStencil();
 	}
 	if ( useWedge && vLight->globalShadows ) {
 		stencilShadowStage.DrawWedgeShadows( viewDef, vLight, vLight->globalShadows );
 	}
-	interactionStage.DrawInteractions( viewDef, vLight, DSL_LOCAL, nullptr );
+	interactionStage.DrawInteractions( viewDef, vLight, DSL_LOCAL, ( !vLight->localShadows ) ? mipmaps : nullptr );
 
 	if ( vLight->alphaShadowPage.width > 0 && vLight->alphaLocalShadows ) {
 		ShadowMapStage::DrawMask alphaMask;
@@ -469,9 +472,9 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 			FB_ApplyScissor();
 			frameBuffers->ResolveShadowStencilAA();
 		}
-	}
-	if ( !useWedge && ( vLight->globalShadows || vLight->localShadows ) ) {
-		stencilShadowStage.FillStencilShadowMipmaps( viewDef, lightScissor );
+		if ( !useWedge ) {
+			stencilShadowStage.FillStencilShadowMipmaps( viewDef, lightScissor );
+		}
 	}
 
 	if ( useShadowFbo ) {
@@ -482,8 +485,9 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 		stencilShadowStage.DrawWedgeShadows( viewDef, vLight, vLight->localShadows );
 	}
 
-	interactionStage.DrawInteractions( viewDef, vLight, DSL_GLOBAL, useWedge ? nullptr : &stencilShadowStage.stencilShadowMipmap );
+	interactionStage.DrawInteractions( viewDef, vLight, DSL_GLOBAL, mipmaps );
 	interactionStage.penumbraImage = nullptr;
+	interactionStage.silhouetteImage = nullptr;
 
 	qglStencilFunc( GL_ALWAYS, 128, 255 );
 	interactionStage.DrawInteractions( viewDef, vLight, DSL_TRANSLUCENT, nullptr );
