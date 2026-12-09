@@ -1196,6 +1196,7 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 		vu->projectionMatrix.Set( viewDef->projectionMatrix );
 		vu->lightPosView.Set( lightPosView );
 		vu->softQuality.Set( r_softShadowsQuality.GetInteger() );
+		vu->stencilSoftMaxBlur.Set( r_stencilSoftMaxBlur.GetFloat() );
 		vu->region.Set( (float)x, (float)y, (float)( x + w - 1 ), (float)( y + h - 1 ) );
 		vu->blurHTexture.Set( TU_SHADOW_STENCIL );
 		vu->diagTexture.Set( TU_SHADOW_PENUMBRA );

@@ -384,8 +384,8 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 
 	static const int div = 2;
 	static const int floodPx = 62;
-	static const float reachPx = 6.0f;
-	static const float bandPx = 40.0f;
+	static const float reachPx = 2.5f;
+	static const float bandPx = 24.0f;
 	static const float selfBiasPx = 3.0f;
 	if ( !silhouetteFbo[0] || silhouetteWidth != width || silhouetteHeight != height || silhouetteDiv != div )
 		InitSilhouette( width, height, div );

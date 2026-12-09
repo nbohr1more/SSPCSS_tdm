@@ -183,8 +183,8 @@ float computeShadowMapCoefficient(
 
 	float searchAngle = clamp(max(0.025 * max(softRadius, 0.0), 0.35 * max(softRadius, 0.0) / max(lightDist, 10.0)), 0.015, 0.12);
 	float minBlurRel = 1.0 / max(secFallAngle * shadowMapResolution, 1.0);
-	// Positive margin for genuine foreground blocker distance (prevents cull-front negative bias from collapsing minAngle to 0)
-	float blockerMargin = 2.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
+	// Positive margin for genuine foreground blocker distance (must be >= rawMargin so receiver wall steps never self-trigger dNear)
+	float blockerMargin = rawMargin;
 
 	mat2 patternRot = softShadowsPatternRotation();
 	float minAngle = searchAngle;
@@ -209,7 +209,7 @@ float computeShadowMapCoefficient(
 		vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 		float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 		float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-		float slopeRatio = isEntity ? 1.0 : clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.5, 2.0);
+		float slopeRatio = isEntity ? 1.0 : clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.65, 1.35);
 		float distCoeff = slopeRatio * (dotDpL * secFallAngle);
 		float fragZ = centerFragZ * distCoeff;
 		if (blockerZ < fragZ - blockerMargin) {
@@ -228,15 +228,16 @@ float computeShadowMapCoefficient(
 	float blurNear = max(minAngle, minBlurRel);
 	float blurFar = max(maxAngle, blurNear);
 	float splitBlur = sqrt(blurNear * blurFar);
-	float isMultiLayer = smoothstep(1.2, 2.0, blurFar / max(blurNear, 1e-6));
+	float isMultiLayer = smoothstep(1.50, 2.20, blurFar / max(blurNear, 1e-6));
 
 	float occNear = 0.0;
 	float occFar = 0.0;
 	float wSum = 0.25;
 	if (centerBlockerZ < centerFragZ - errorMargin) {
-		occNear += 0.25;
-		float farShare = mix(1.0, smoothstep(0.6 * splitBlur, 1.3 * splitBlur, centerAngle), isMultiLayer);
-		occFar += 0.25 * farShare;
+		float nearShareC = mix(1.0, 1.0 - smoothstep(1.00 * splitBlur, 1.40 * splitBlur, centerAngle), isMultiLayer);
+		float farShareC  = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, centerAngle), isMultiLayer);
+		occNear += 0.25 * nearShareC;
+		occFar  += 0.25 * farShareC;
 	}
 
 	float tapBias = errorMargin * (errorMargin > 0.0 ? 1.5 : 1.0 / 1.5);
@@ -250,15 +251,17 @@ float computeShadowMapCoefficient(
 			shadowMap, shadowRect, L, orthoAxisX, orthoAxisY, sp, blurNear,
 			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
 		);
-		if (bN >= 0.0)
-			occNear += sampleWeight;
+		if (bN >= 0.0) {
+			float nearShare = mix(1.0, 1.0 - smoothstep(1.00 * splitBlur, 1.40 * splitBlur, bN), isMultiLayer);
+			occNear += sampleWeight * nearShare;
+		}
 
 		float bF = (isMultiLayer > 0.01) ? softShadowTapBlocker(
 			shadowMap, shadowRect, L, orthoAxisX, orthoAxisY, sp, blurFar,
 			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
 		) : bN;
 		if (bF >= 0.0) {
-			float farShare = mix(1.0, smoothstep(0.6 * splitBlur, 1.3 * splitBlur, bF), isMultiLayer);
+			float farShare = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, bF), isMultiLayer);
 			occFar += sampleWeight * farShare;
 		}
 	}
@@ -267,8 +270,8 @@ float computeShadowMapCoefficient(
 	float litFar = clamp(1.0 - occFar / max(wSum, 1e-4), 0.0, 1.0);
 	g_penumbraDebug = vec3(litFar, litNear, isMultiLayer);
 
-	// Exact mathematical min in brightness: overlaps from the same light never erase or lighten each other
-	return min(litNear, litFar) * fallAngleLimiter;
+	// Use min on single-layer blockers, and bound separated near penumbras by far penumbra brightness on multi-layer overlaps
+	return mix(min(litNear, litFar), litNear * litFar, isMultiLayer) * fallAngleLimiter;
 }
 
 // Mask pass of the SSPCSS pipeline for shadow maps (Pass 1):
@@ -288,9 +291,8 @@ vec4 computeShadowMapHardAndDualGap(
 	vec3 absL = abs(worldFromLight);
 	float maxAbsL = max(absL.x, max(absL.y, absL.z));
 	float lightFallAngle = -dot(worldNormal, L);
-	float errorMargin = 5.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
-	if (shadowMapCullFrontHack)
-		errorMargin *= -g_shadowMapCullFrontMargin;
+	float rawMargin = 5.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
+	float errorMargin = shadowMapCullFrontHack ? (rawMargin * -g_shadowMapCullFrontMargin) : rawMargin;
 
 	float centerFragZ = maxAbsL;
 #if STGATILOV_USEGATHER && defined(GL_ARB_texture_gather)
@@ -304,13 +306,13 @@ vec4 computeShadowMapHardAndDualGap(
 #endif
 	float lightDist = max(length(worldFromLight), 1e-4);
 	float secFallAngle = lightDist / maxAbsL;
-	// Positive margin for genuine foreground blocker distance (prevents grazing floor backfaces from collapsing dNear to 0)
-	float blockerMargin = 2.5 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
+	// Positive margin >= rawMargin prevents grazing receiver texel steps from self-triggering tiny dNear
+	float blockerMargin = rawMargin;
 
 	float dNear = 1e9;
 	float dFar = -1.0;
 	float centerGap = -1.0;
-	if (centerBlockerZ < centerFragZ - 0.5 * blockerMargin) {
+	if (centerBlockerZ < centerFragZ - blockerMargin) {
 		centerGap = clamp(lightDist - centerBlockerZ * secFallAngle, 0.0, lightDist);
 		dNear = min(dNear, centerGap);
 		dFar = max(dFar, centerGap);
@@ -332,7 +334,7 @@ vec4 computeShadowMapHardAndDualGap(
 			vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 			float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 			float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-			float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.5, 2.0) * (dotDpL * secFallAngle);
+			float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.65, 1.35) * (dotDpL * secFallAngle);
 			float fragZ = centerFragZ * distCoeff;
 			if (blockerZ < fragZ - blockerMargin) {
 				float blockerDist = blockerZ / max(dotDpL, 1e-4);
@@ -346,12 +348,21 @@ vec4 computeShadowMapHardAndDualGap(
 	if (dFar < 0.0)
 		dNear = -1.0;
 
-	float hardNear = clamp(lit, 0.0, 1.0);
-	float hardFar = hardNear;
-	if (centerGap >= 0.0 && dFar > 0.0) {
-		// Suppress isolated small near-caster pixels in the wide blur channel so near contact shadows never smear into giant far halos
-		float isolatedNear = 1.0 - smoothstep(0.35 * dFar, 0.70 * dFar, centerGap);
-		hardFar = mix(hardNear, 1.0, isolatedNear);
+	float hardBase = clamp(lit, 0.0, 1.0);
+	float hardNear = hardBase;
+	float hardFar = hardBase;
+	if (dNear >= 0.0 && dFar > 0.0) {
+		float effCenterGap = (centerGap >= 0.0) ? centerGap : (hardBase < 0.999 ? 0.0 : -1.0);
+		if (effCenterGap >= 0.0) {
+			// Symmetrically isolate near and far shadow layers so far penumbras are never crushed by near-kernel blur
+			// and near contact shadows never smear into giant far halos
+			float multiLayer = smoothstep(1.50, 2.20, dFar / max(dNear, 0.5));
+			float splitGap = sqrt(max(dNear, 0.5) * max(dFar, 0.5));
+			float farWeight  = smoothstep(0.60 * splitGap, 1.00 * splitGap, effCenterGap);
+			float nearWeight = 1.0 - smoothstep(1.00 * splitGap, 1.40 * splitGap, effCenterGap);
+			hardFar  = mix(hardBase, 1.0, multiLayer * (1.0 - farWeight));
+			hardNear = mix(hardBase, 1.0, multiLayer * (1.0 - nearWeight));
+		}
 	}
 	return vec4(hardNear, hardFar, dNear, dFar);
 }

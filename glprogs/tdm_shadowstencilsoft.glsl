@@ -172,7 +172,7 @@ float computeStencilSoftShadow(
 	}
 
 	float pixelWorldSize = abs(P_v.z) * 2.0 / (projectionMatrix[1][1] * texSize.y);
-	float smMin = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
+	float smMin = 2.0 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float minBZ = max(0.06, 0.02 * rawLightDist);
 	float blockerZNear = max(rawLightDist - dNear, minBZ);

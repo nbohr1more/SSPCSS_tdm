@@ -42,11 +42,11 @@ uniform mat4 u_projectionMatrix;
 uniform vec3 u_lightPosView;
 uniform int u_softQuality;
 uniform vec4 u_region;	// inclusive pixel bounds (x1, y1, x2, y2)
+uniform float u_stencilSoftMaxBlur;
 
 #if SSPCSS_PASS == 0
 
 uniform float u_softRadius;
-uniform float u_stencilSoftMaxBlur;
 
 #if SSPCSS_STENCIL
 
@@ -119,14 +119,24 @@ vec2 sspcssContactBlockerDist(
 	return minBlockerDist < 1e8 ? vec2(minBlockerDist, maxBlockerDist) : vec2(-1.0);
 }
 
-float evalStencilHardFar(uint stVal, float gapPrim, float dFarRef) {
-	if (stVal <= 128u)
-		return 1.0;
-	if (stVal >= 130u)
-		return 0.0;
-	if (gapPrim > 0.0 && dFarRef > 0.0)
-		return 1.0 - smoothstep(0.35 * dFarRef, 0.70 * dFarRef, gapPrim);
-	return 0.0;
+void evalStencilNearFar(
+	uint stVal, float gapNear, float gapFar, float splitGap, float multiLayer,
+	out float hNear, out float hFar
+) {
+	if (stVal <= 128u) {
+		hNear = 1.0;
+		hFar = 1.0;
+		return;
+	}
+	if (stVal >= 130u || multiLayer <= 0.001) {
+		hNear = 0.0;
+		hFar = 0.0;
+		return;
+	}
+	float farWeight  = (gapFar > 0.0) ? smoothstep(0.60 * splitGap, 1.00 * splitGap, gapFar) : 1.0;
+	float nearWeight = (gapNear > 0.0) ? (1.0 - smoothstep(1.00 * splitGap, 1.40 * splitGap, gapNear)) : 1.0;
+	hFar  = mix(0.0, 1.0, multiLayer * (1.0 - farWeight));
+	hNear = mix(0.0, 1.0, multiLayer * (1.0 - nearWeight));
 }
 
 #else
@@ -205,7 +215,8 @@ void main() {
 
 #if SSPCSS_STENCIL
 	uint stC = texelFetch(u_stencilTexture, pix, 0).r;
-	float gapPrimC = -1.0;
+	float gapNearC = -1.0;
+	float gapFarC = -1.0;
 	dNear = -1.0;
 	dFar = -1.0;
 	ivec2 silMax = ivec2(0);
@@ -214,17 +225,21 @@ void main() {
 		ivec2 silPix = clamp(pix / 2, ivec2(0), silMax);
 		vec4 silC = texelFetch(u_silhouetteTexture, silPix, 0);
 		if (silC.r < 2.5e4) {
-			gapPrimC = max(rawLightDist - silC.g, 0.05);
-			// Compact 4-tap post-JFA bilateral centroid (+/- 5 half-res texels = +/- 10 full-res px):
-			// take min(gN) for dNear so foreground overlaps never widen and wash out, and average gF for smooth far penumbras
+			gapNearC = max(rawLightDist - silC.g, 0.05);
+			gapFarC  = max(rawLightDist - silC.r, 0.05);
+			// Tight 5-tap post-JFA bilateral neighborhood (+/- 2 half-res texels = +/- 4 full-res px):
+			// prevents distant near-blocker edges from bleeding into far shadows, and filters dFar from same-layer taps only
 			const ivec2 centOffs[5] = ivec2[5](
-				ivec2(0, 0), ivec2(-5, -5), ivec2(5, -5), ivec2(-5, 5), ivec2(5, 5)
+				ivec2(0, 0), ivec2(-2, -2), ivec2(2, -2), ivec2(-2, 2), ivec2(2, 2)
 			);
 			float zBand = 0.02 * zC + 0.5;
 			float minN = 1e9;
-			float sumF = 0.0;
-			float cnt = 0.0;
+			float maxF = -1.0;
+			float tapF[5];
+			bool valid[5];
 			for (int k = 0; k < 5; ++k) {
+				valid[k] = false;
+				tapF[k] = 0.0;
 				ivec2 sp = clamp(silPix + centOffs[k], ivec2(0), silMax);
 				vec4 sk = (k == 0) ? silC : texelFetch(u_silhouetteTexture, sp, 0);
 				if (sk.r >= 2.5e4)
@@ -242,16 +257,28 @@ void main() {
 				if (gF <= 0.05)
 					continue;
 				float gN = max(rawLightDist - sk.g, 0.05);
+				gF = max(gF, gN);
+				valid[k] = true;
+				tapF[k] = gF;
 				minN = min(minN, gN);
-				sumF += max(gF, gN);
-				cnt += 1.0;
+				maxF = max(maxF, gF);
 			}
-			if (cnt > 0.0) {
+			if (maxF > 0.0) {
+				float sumF = 0.0;
+				float cntF = 0.0;
+				float farCut = 0.75 * maxF;
+				for (int k = 0; k < 5; ++k) {
+					if (valid[k] && tapF[k] >= farCut) {
+						sumF += tapF[k];
+						cntF += 1.0;
+					}
+				}
 				dNear = minN;
-				dFar = sumF / cnt;
+				dFar = cntF > 0.0 ? (sumF / cntF) : maxF;
 			}
 		}
 	}
+	bool hasSilhouetteSeparation = (u_useSilhouette != 0 && dNear >= 0.0 && dFar > 0.0);
 	if (dNear < 0.0) {
 		float ign2 = sspcssIGN(gl_FragCoord.xy + vec2(5.588238, 5.588238));
 		float maxSearchDist = min(52.0, rawLightDist * 0.75);
@@ -267,11 +294,14 @@ void main() {
 		);
 		dNear = occ.x;
 		dFar = occ.y;
-		if (gapPrimC < 0.0)
-			gapPrimC = occ.x;
+		if (gapNearC < 0.0) {
+			gapNearC = occ.x;
+			gapFarC = occ.y;
+		}
 	}
-	hardNearC = (stC <= 128u) ? 1.0 : 0.0;
-	hardFarC = evalStencilHardFar(stC, gapPrimC, dFar);
+	float multiLayer = hasSilhouetteSeparation ? smoothstep(1.50, 2.20, dFar / max(dNear, 0.5)) : 0.0;
+	float splitGap = (dNear >= 0.0 && dFar > 0.0) ? sqrt(max(dNear, 0.5) * max(dFar, 0.5)) : 0.0;
+	evalStencilNearFar(stC, gapNearC, gapFarC, splitGap, multiLayer, hardNearC, hardFarC);
 #else
 	vec4 maskC = texelFetch(u_maskTexture, pix, 0);
 	if (maskC.r > 0.999 && maskC.a < 0.0) {
@@ -282,13 +312,15 @@ void main() {
 	hardFarC = maskC.g;
 	dNear = maskC.b;
 	dFar = maskC.a;
+	float multiLayer = (dNear >= 0.0 && dFar > 0.0) ? smoothstep(1.50, 2.20, dFar / max(dNear, 0.5)) : 0.0;
+	float splitGap = (dNear >= 0.0 && dFar > 0.0) ? sqrt(max(dNear, 0.5) * max(dFar, 0.5)) : 0.0;
 #endif
 
 	// Pure PCSS penumbra width matching wedge physical scale: R(bZ) = u_softRadius * max(0.06, 0.01 * bZ), w = R(bZ) * gap / bZ
 	float softRad = max(u_softRadius, 0.0);
 	float minBZ = max(0.06, 0.02 * rawLightDist);
 	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
-	float minWorldBlur = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
+	float minWorldBlur = 2.0 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float wNear, wFar;
 	if (dNear >= 0.0) {
@@ -386,14 +418,17 @@ void main() {
 			float hN, hF;
 #if SSPCSS_STENCIL
 			uint stQ = texelFetch(u_stencilTexture, q, 0).r;
-			hN = (stQ <= 128u) ? 1.0 : 0.0;
-			float gapPrimQ = -1.0;
-			if (stQ == 129u && u_useSilhouette != 0) {
+			float gapNearQ = -1.0;
+			float gapFarQ = -1.0;
+			if (multiLayer > 0.001 && stQ == 129u && u_useSilhouette != 0) {
 				vec2 silQ = texelFetch(u_silhouetteTexture, clamp(q / 2, ivec2(0), silMax), 0).rg;
-				if (silQ.r < 2.5e4)
-					gapPrimQ = max(length(u_lightPosView - Q_v) - silQ.g, 0.05);
+				if (silQ.r < 2.5e4) {
+					float lightDistQ = length(u_lightPosView - Q_v);
+					gapNearQ = max(lightDistQ - silQ.g, 0.05);
+					gapFarQ  = max(lightDistQ - silQ.r, 0.05);
+				}
 			}
-			hF = evalStencilHardFar(stQ, gapPrimQ, dFar);
+			evalStencilNearFar(stQ, gapNearQ, gapFarQ, splitGap, multiLayer, hN, hF);
 #else
 			vec2 mQ = texelFetch(u_maskTexture, q, 0).rg;
 			hN = mQ.x;
@@ -408,7 +443,8 @@ void main() {
 		}
 	}
 
-	FragColor = vec4(sumNear / sumWNear, sumFar / sumWFar, sigmaNearY, sigmaFarY);
+	float packedSigNearY = (multiLayer > 0.001) ? -max(sigmaNearY, 1e-4) : sigmaNearY;
+	FragColor = vec4(sumNear / sumWNear, sumFar / sumWFar, packedSigNearY, sigmaFarY);
 }
 
 #else
@@ -418,6 +454,13 @@ uniform sampler2D u_blurHTexture;
 uniform sampler2D u_diagTexture;
 uniform int u_hasDiag;
 uniform int u_isStencil;
+
+float combinePenumbraLayers(float litNear, float litFar, float layerSplit) {
+	// Single-layer uses min(litNear, litFar) so no blocker ever double-darkens itself.
+	// Multi-layer scales the separated near penumbra by the far penumbra brightness litFar,
+	// preventing both over-brightening on dual overlaps and over-darkening notches.
+	return mix(min(litNear, litFar), litNear * litFar, layerSplit);
+}
 
 void main() {
 	vec2 texSize = vec2(textureSize(u_depthTexture, 0));
@@ -465,12 +508,22 @@ void main() {
 	vec4 centerH = texelFetch(u_blurHTexture, pix, 0);
 	float horizNear = centerH.r;
 	float horizFar  = centerH.g;
-	float sigmaNearY = centerH.b;
+	bool hasMultiLayer = (centerH.b < 0.0);
+	float sigmaNearY = abs(centerH.b);
 	float sigmaFarY  = centerH.a;
+
+	float maxKernelPx = computeMaxBlurAxisLength(texSize.y, float(u_softQuality), u_stencilSoftMaxBlur);
+	float maxSigLimit = max(maxKernelPx / 2.5, 1.0);
+	float layerSplit = 0.0;
+	if (hasMultiLayer) {
+		layerSplit = (sigmaNearY >= 0.98 * maxSigLimit)
+			? 1.0
+			: smoothstep(1.50, 2.20, sigmaFarY / max(sigmaNearY, 1e-4));
+	}
 
 	float sigmaMaxY = max(sigmaNearY, sigmaFarY);
 	if (sigmaMaxY <= 0.05) {
-		float litOut = clamp(min(horizNear, horizFar), 0.0, 1.0);
+		float litOut = combinePenumbraLayers(clamp(horizNear, 0.0, 1.0), clamp(horizFar, 0.0, 1.0), layerSplit);
 		FragColor = vec4(litOut, diagGap, 0.0, 1.0);
 		return;
 	}
@@ -480,6 +533,7 @@ void main() {
 
 	float inv2SigNearY = 0.5 / max(sigmaNearY * sigmaNearY, 0.25);
 	float inv2SigFarY  = 0.5 / max(sigmaFarY  * sigmaFarY,  0.25);
+	float splitSigY = sqrt(max(sigmaNearY, 1e-4) * max(sigmaFarY, 1e-4));
 
 	float sumNear = horizNear;
 	float sumFar  = horizFar;
@@ -515,10 +569,16 @@ void main() {
 			if (wBilat < 1e-4)
 				continue;
 
-			vec2 hQ = texelFetch(u_blurHTexture, q, 0).rg;
+			vec4 hQ = texelFetch(u_blurHTexture, q, 0);
+			float nearTap = hQ.x;
+			if (layerSplit > 0.001 && hQ.z >= 0.0) {
+				// Prevent single-layer far-shadow neighbors from bleeding dark values into the separated near channel across the multi-layer seam
+				float farTapLeak = smoothstep(0.70 * splitSigY, 1.30 * splitSigY, hQ.z);
+				nearTap = mix(nearTap, 1.0, farTapLeak * layerSplit);
+			}
 			float wn = wGN * wBilat;
 			float wf = wGF * wBilat;
-			sumNear += hQ.x * wn;
+			sumNear += nearTap * wn;
 			sumFar  += hQ.y * wf;
 			sumWNear += wn;
 			sumWFar  += wf;
@@ -528,8 +588,7 @@ void main() {
 	float litNear = clamp(sumNear / sumWNear, 0.0, 1.0);
 	float litFar  = clamp(sumFar  / sumWFar,  0.0, 1.0);
 
-	// Mathematically min in brightness when penumbras from the same light overlap
-	float shadowCoeff = min(litNear, litFar);
+	float shadowCoeff = combinePenumbraLayers(litNear, litFar, layerSplit);
 
 	FragColor = vec4(shadowCoeff, diagGap, 0.0, 1.0);
 }
