@@ -1132,7 +1132,7 @@ void R_AddLightSurfaces( void ) {
 		}
 
 		// add the prelight shadows for the static world geometry
-		if ( light->parms.prelightModel && r_useOptimizedShadows.GetBool() && !R_SoftShadowsWedgeMode() && vLight->shadows == LS_STENCIL ) {
+		if ( light->parms.prelightModel && r_useOptimizedShadows.GetBool() && !R_SoftShadowsWedgeMode() && !r_softShadowsQuality.GetBool() && vLight->shadows == LS_STENCIL ) {
 			srfTriangles_t	*tri = light->parms.prelightModel->Surface( 0 )->geometry;
 
 			// these shadows will all have valid bounds, and can be culled normally

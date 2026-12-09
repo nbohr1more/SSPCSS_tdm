@@ -141,7 +141,7 @@ float computeStencilSoftShadow(
 	float ign = interleavedGradientNoise(gl_FragCoord.xy);
 	float ign2 = interleavedGradientNoise(gl_FragCoord.xy + vec2(5.588238, 5.588238));
 	float rawLightDist = max(length(objectToLight), 1e-3);
-	float lrPhys = max(softRadius * u_lightRadiusScale, 0.0);
+	float softRad = max(softRadius, 0.0);
 
 	vec3 P_v = viewPosFromUvDepth(projectionMatrix, baseTexCoord, SSABSS_FRAG_Z);
 	mat3 mv3 = mat3(modelViewMatrix);
@@ -157,10 +157,11 @@ float computeStencilSoftShadow(
 	float maxSearchDist = min(MAX_CONTACT_DIST, rawLightDist * 0.75);
 	int blockerSteps = clamp(softQuality / 2, 4, 12);
 
+	float searchRadius = max(softRadius, 0.1) * max(0.06, 0.005 * rawLightDist);
 	vec2 occ = estimateContactBlockerDist(
 		depthTexture, projectionMatrix,
 		P_v, N_v, L_dir, rawLightDist,
-		max(lrPhys, 0.1), maxSearchDist, ign2, blockerSteps,
+		searchRadius, maxSearchDist, ign2, blockerSteps,
 		uvMin, uvMax
 	);
 	g_ssabssDbgGap = occ.y;
@@ -173,10 +174,13 @@ float computeStencilSoftShadow(
 	float pixelWorldSize = abs(P_v.z) * 2.0 / (projectionMatrix[1][1] * texSize.y);
 	float smMin = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
 
-	float blockerZNear = max(rawLightDist - dNear, max(lrPhys, 0.05 * rawLightDist));
-	float blockerZFar  = max(rawLightDist - dFar,  max(lrPhys, 0.05 * rawLightDist));
-	float wNearRaw = lrPhys * dNear / blockerZNear;
-	float wFarRaw  = lrPhys * dFar  / blockerZFar;
+	float minBZ = max(0.06, 0.02 * rawLightDist);
+	float blockerZNear = max(rawLightDist - dNear, minBZ);
+	float blockerZFar  = max(rawLightDist - dFar,  minBZ);
+	float rNear = softRad * max(0.06, 0.01 * blockerZNear);
+	float rFar  = softRad * max(0.06, 0.01 * blockerZFar);
+	float wNearRaw = rNear * dNear / blockerZNear;
+	float wFarRaw  = rFar  * dFar  / blockerZFar;
 
 	float wNearSM = sqrt(wNearRaw * wNearRaw + smMin * smMin);
 	float wFarSM  = sqrt(wFarRaw  * wFarRaw  + smMin * smMin);

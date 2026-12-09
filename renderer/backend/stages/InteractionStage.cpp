@@ -74,7 +74,6 @@ struct InteractionStage::Uniforms : GLSLUniformGroup {
 	DEFINE_UNIFORM( vec2, shadowMapContactBlur )
 	DEFINE_UNIFORM( vec2, shadowMapContactCone )
 	DEFINE_UNIFORM( float, stencilSoftMaxBlur )
-	DEFINE_UNIFORM( float, lightRadiusScale )
 	DEFINE_UNIFORM( int, shadowCapture )
 	DEFINE_UNIFORM( float, wedgeFallbackInner )
 	DEFINE_UNIFORM( int, wedgeDebug )
@@ -477,11 +476,10 @@ void InteractionStage::ChooseInteractionProgram( const viewLight_t *vLight, bool
 	}
 	// the alpha shadow map does not depend on stencil texture: it is soft (with contact hardening) even if the light has no stencil shadows
 	uniforms->alphaSoftShadowsQuality.Set( ( ( lightFlags & SFL_INTERACTION_ALPHA_SHADOW ) && !viewDef->IsLightGem() ) ? r_softShadowsQuality.GetInteger() : 0 );
-	extern idCVar r_softShadowsFilter, r_stencilSoftMaxBlur, r_softShadowsLightRadiusScale;
+	extern idCVar r_softShadowsFilter, r_stencilSoftMaxBlur;
 	extern idCVar r_softShadowsWedgeFallbackInner, r_softShadowsWedgeDebug, r_shadowMapDebug;
 	uniforms->softShadowsFilter.Set( r_softShadowsFilter.GetInteger() );
 	uniforms->stencilSoftMaxBlur.Set( r_stencilSoftMaxBlur.GetFloat() );
-	uniforms->lightRadiusScale.Set( r_softShadowsLightRadiusScale.GetFloat() );
 	uniforms->shadowCapture.Set( shadowCaptureMode ? 1 : 0 );
 	uniforms->wedgeFallbackInner.Set( r_softShadowsWedgeFallbackInner.GetFloat() );
 	uniforms->wedgeDebug.Set( r_softShadowsWedgeDebug.GetInteger() );
@@ -895,7 +893,6 @@ namespace {
 		DEFINE_UNIFORM( int, softShadowsQuality )
 		DEFINE_UNIFORM( int, cullFront )
 		DEFINE_UNIFORM( float, softShadowsFilter )
-		DEFINE_UNIFORM( float, lightRadiusScale )
 	};
 	struct ScreenSoftFilterUniforms : GLSLUniformGroup {
 		UNIFORM_GROUP_DEF( ScreenSoftFilterUniforms )
@@ -907,7 +904,6 @@ namespace {
 		DEFINE_UNIFORM( vec4, region )
 		// Pass 0 (Horizontal separable blur + anisotropic sigma projection)
 		DEFINE_UNIFORM( float, softRadius )
-		DEFINE_UNIFORM( float, lightRadiusScale )
 		DEFINE_UNIFORM( float, stencilSoftMaxBlur )
 		// Pass 0 (Shadow map mask)
 		DEFINE_UNIFORM( sampler, maskTexture )
@@ -1073,7 +1069,7 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 	GL_Cull( CT_TWO_SIDED );
 	qglEnable( GL_SCISSOR_TEST );
 
-	extern idCVar r_softShadowsFilter, r_stencilSoftMaxBlur, r_softShadowsLightRadiusScale;
+	extern idCVar r_softShadowsFilter, r_stencilSoftMaxBlur;
 	extern idCVarBool r_shadowMapCullFront;
 
 	GL_SelectTexture( TU_SHADOW_DEPTH );
@@ -1108,7 +1104,6 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 			mu->softShadowsQuality.Set( maskTaps );
 			mu->cullFront.Set( r_shadowMapCullFront.GetBool() ? 1 : 0 );
 			mu->softShadowsFilter.Set( r_softShadowsFilter.GetInteger() );
-			mu->lightRadiusScale.Set( r_softShadowsLightRadiusScale.GetFloat() );
 			PoissonSamplesUniforms *pu = maskShader->GetUniformGroup<PoissonSamplesUniforms>();
 			if ( maskPoisson.Num() != maskTaps )
 				GeneratePoissonDiskSampling( maskPoisson, maskTaps );
@@ -1155,7 +1150,6 @@ bool InteractionStage::FillScreenSoftShadow( const viewDef_t *viewDef, const vie
 		fu->softQuality.Set( r_softShadowsQuality.GetInteger() );
 		fu->region.Set( (float)x, (float)y, (float)( x + w - 1 ), (float)( y + h - 1 ) );
 		fu->softRadius.Set( r_softShadowsRadius.GetFloat() );
-		fu->lightRadiusScale.Set( r_softShadowsLightRadiusScale.GetFloat() );
 		fu->stencilSoftMaxBlur.Set( r_stencilSoftMaxBlur.GetFloat() );
 
 		if ( isStencil ) {

@@ -929,11 +929,14 @@ void idRenderWorldLocal::RenderScene( const renderView_t &renderView ) {
 	// interactions (shadow volumes / shadow map tris) are made for the current shadow mode: remake them when it changes from the console
 	// (r_shadows is also cleared by FrameBufferManager, so its modified flag cannot be used here)
 	static int lastShadowsMode = -1;
+	static int lastSoftStencil = -1;
 	const int shadowsMode = r_shadows.GetInteger();
-	if ( lastShadowsMode >= 0 && lastShadowsMode != shadowsMode ) {
+	const int softStencil = ( shadowsMode == 1 && r_softShadowsQuality.GetBool() ) ? 1 : 0;
+	if ( ( lastShadowsMode >= 0 && lastShadowsMode != shadowsMode ) || ( lastSoftStencil >= 0 && lastSoftStencil != softStencil ) ) {
 		R_ReCreateWorldReferences();
 	}
 	lastShadowsMode = shadowsMode;
+	lastSoftStencil = softStencil;
 
 	// stgatilov #6546: process light queries from game on CPU
 	if ( lightQuerySystem ) {

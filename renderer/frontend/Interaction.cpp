@@ -1183,7 +1183,7 @@ void idInteraction::CreateInteraction( const idRenderModel *model ) {
 		}
 
 		if ( genShadows ) {
-			bool precomputedStencil = ( lightDef->parms.prelightModel && model->IsStaticWorldModel() && r_useOptimizedShadows.GetBool() && !R_SoftShadowsWedgeMode() );
+			bool precomputedStencil = ( lightDef->parms.prelightModel && model->IsStaticWorldModel() && r_useOptimizedShadows.GetBool() && !R_SoftShadowsWedgeMode() && !( lightDef->shadows == LS_STENCIL && r_softShadowsQuality.GetBool() ) );
 			if ( lightDef->shadows == LS_STENCIL && !precomputedStencil && r_stencilAlphaShadows.GetBool()
 				// forceShadows surfaces are treated like perforated ones: alpha-tested if they have alpha stages, solid casters in the alpha page otherwise
 				&& ( shader->Coverage() == MC_PERFORATED || shader->TestMaterialFlag( MF_FORCESHADOWS ) )

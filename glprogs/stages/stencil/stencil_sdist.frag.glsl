@@ -14,7 +14,6 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 ******************************************************************************/
 #version 330 core
 
-uniform float u_lightRadiusScale;	// declared in tdm_shadowmaps.glsl for the interaction shader; the included filter code refers to it (unused here)
 #pragma tdm_include "tdm_utils.glsl"
 #pragma tdm_include "tdm_shadowstencilsoft.glsl"
 

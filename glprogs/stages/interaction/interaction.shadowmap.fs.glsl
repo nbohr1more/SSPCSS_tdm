@@ -71,7 +71,7 @@ void main() {
 		bool cullFrontMode = checkFlag(u_flags, SFL_INTERACTION_SHADOW_MAP_CULL_FRONT);
 		g_shadowMapCullFrontMargin = checkFlag(u_flags, SFL_INTERACTION_ENTITY_RECEIVER) ? SHADOWMAP_CULLFRONT_MARGIN_ENTITY : SHADOWMAP_CULLFRONT_MARGIN_WORLD;
 		float shadowsCoeff;
-		if (u_screenSoft != 0 && !checkFlag(u_flags, SFL_INTERACTION_PARALLAX_OFFSET_EXTERNAL_SHADOWS) && u_shadowMapDebug != 6) {
+		if (u_screenSoft != 0 && !checkFlag(u_flags, SFL_INTERACTION_PARALLAX_OFFSET_EXTERNAL_SHADOWS) && !checkFlag(u_flags, SFL_INTERACTION_ENTITY_RECEIVER) && u_shadowMapDebug != 6) {
 			vec2 screenSoft = texelFetch(u_screenSoftTexture, ivec2(gl_FragCoord.xy), 0).rg;
 			shadowsCoeff = screenSoft.r;
 			captureGap = screenSoft.g;

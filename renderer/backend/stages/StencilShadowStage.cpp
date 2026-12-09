@@ -514,9 +514,6 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 
 //=======================================================================================
 
-idCVar r_softShadowsLightRadiusScale( "r_softShadowsLightRadiusScale", "1.5", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
-	"PCSS light radius (world units) = r_softShadowsRadius * this for stencil and shadow map soft shadows." );
-
 idCVar r_softShadowsWedgeMinBlur( "r_softShadowsWedgeMinBlur", "3.1", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,
 	"Minimum blur of wedge shadow edges, in pixels at 1080p (scaled with resolution): approximates the natural softening by bounce light. 0 = off" );
 idCVar r_softShadowsWedgeLodDist( "r_softShadowsWedgeLodDist", "0", CVAR_FLOAT | CVAR_RENDERER | CVAR_ARCHIVE,

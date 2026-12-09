@@ -20,12 +20,16 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 // 1 = the pattern is rotated by a per-pixel angle (bands become fine noise) and samples are weighted by a tent (smoother penumbra edge)
 uniform float u_softShadowsFilter;
 
-// Physical light radius = r_softShadowsRadius * r_softShadowsLightRadiusScale: shared by stencil SSPCSS and shadowmap PCSS/SSPCSS.
-uniform float u_lightRadiusScale;
+// Physical light radius matching wedge penumbra scale (r_softShadowsRadius = 1.0 gives max(0.06, 0.01 * blockerZ))
+float effectiveLightRadius(float softRadius, float blockerZ) {
+	return max(softRadius, 0.0) * max(0.06, 0.01 * blockerZ);
+}
 
 // angle (as seen from the light) of the penumbra of a blocker at blockerZ from the light, gap = distance from the blocker to the receiver
-float softShadowBlurAngle(float radius, float gap, float blockerZ, float lightDist) {
-	return (radius / max(blockerZ, max(radius, 1e-4))) * gap / max(lightDist, 1e-4);
+float softShadowBlurAngle(float softRadius, float gap, float blockerZ, float lightDist) {
+	float bZ = max(blockerZ, max(0.06, 0.02 * lightDist));
+	float radius = effectiveLightRadius(softRadius, bZ);
+	return (radius / bZ) * gap / max(lightDist, 1e-4);
 }
 
 // r_shadowMapCullFront: the map holds back faces, a pixel is shadowed by a back face up to this share of the normal error margin BEHIND it.
@@ -112,31 +116,33 @@ vec4 ShadowAtlasForVector4(in sampler2D shadowMapTexture, vec4 shadowRect, vec3 
 }
 #endif
 
-// shadow map tap of the soft shadow filter: returns 0 if the tap is lit, otherwise the penumbra size (as angle) of the blocker which hides it
+// shadow map tap of the soft shadow filter: returns -1 if the tap is lit, otherwise the penumbra size (as angle) of the blocker which hides it
 float softShadowTapBlocker(
 	sampler2D shadowMap, vec4 shadowRect, vec3 L, vec3 orthoAxisX, vec3 orthoAxisY, vec2 sp, float radius,
 	vec3 worldNormal, float lightFallAngle, float centerFragZ, float secFallAngle, float errorMargin,
-	float softRadius, float lightDist, float searchAngle
+	float softRadius, float lightDist, float searchAngle, bool isEntity
 ) {
 	vec3 perturbedLightDir = normalize(L + radius * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 	float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-	float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
+	float slopeRatio = isEntity ? 1.0 : clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.5, 2.0);
+	float distCoeff = slopeRatio * (dotDpL * secFallAngle);
 	float fragZ = centerFragZ * distCoeff;
 	float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 	if (blockerZ >= fragZ - errorMargin)
-		return 0.0;
-	return clamp(softShadowBlurAngle(softRadius, max(fragZ - blockerZ, 0.0), blockerZ, lightDist), 1e-6, searchAngle);
+		return -1.0;
+	float blockerDist = blockerZ / max(dotDpL, 1e-4);
+	float gap = min(max(fragZ - blockerZ, 0.0) / max(dotDpL, 1e-4), max(lightDist - blockerDist, 0.0));
+	return clamp(softShadowBlurAngle(softRadius, gap, blockerDist, lightDist), 1e-6, searchAngle);
 }
 
 // Light-space PCSS (used for entities / parallax-offset receivers / translucent surfaces / alpha shadows):
-// uses the unified physical light radius scale (r_softShadowsRadius * r_softShadowsLightRadiusScale),
+// uses the unified wedge light radius law (r_softShadowsRadius * max(0.06, 0.01 * blockerZ)),
 // r_softShadowsQuality sample count, and exact min(litNear, litFar) penumbra blending.
 float computeShadowMapCoefficient(
 	vec3 worldFromLight, vec3 worldNormal,
 	sampler2D shadowMap, vec4 shadowRect,
 	int softQuality, float softRadius, bool shadowMapCullFrontHack
 ) {
-	softRadius *= u_lightRadiusScale;
 	float shadowMapResolution = (textureSize(shadowMap, 0).x * shadowRect.w);
 
 	vec3 L = normalize(worldFromLight);
@@ -149,9 +155,9 @@ float computeShadowMapCoefficient(
 #else
 	float fallAngleLimiter = smoothstep(0.01, 0.05, lightFallAngle);
 #endif
-	float errorMargin = 5.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
-	if (shadowMapCullFrontHack)
-		errorMargin *= -g_shadowMapCullFrontMargin;
+	float rawMargin = 5.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
+	float errorMargin = shadowMapCullFrontHack ? (rawMargin * -g_shadowMapCullFrontMargin) : rawMargin;
+	bool isEntity = shadowMapCullFrontHack && g_shadowMapCullFrontMargin < 0.0;
 
 	float centerFragZ = maxAbsL;
 #if STGATILOV_USEGATHER && defined(GL_ARB_texture_gather)
@@ -175,8 +181,10 @@ float computeShadowMapCoefficient(
 	vec3 orthoAxisX = normalize(cross(L, nonCollinear));
 	vec3 orthoAxisY = cross(L, orthoAxisX);
 
-	float searchAngle = clamp(max(6.0 * softRadius / max(lightDist, 10.0), 0.02), 0.02, 0.35);
+	float searchAngle = clamp(max(0.025 * max(softRadius, 0.0), 0.35 * max(softRadius, 0.0) / max(lightDist, 10.0)), 0.015, 0.12);
 	float minBlurRel = 1.0 / max(secFallAngle * shadowMapResolution, 1.0);
+	// Positive margin for genuine foreground blocker distance (prevents cull-front negative bias from collapsing minAngle to 0)
+	float blockerMargin = 2.0 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
 
 	mat2 patternRot = softShadowsPatternRotation();
 	float minAngle = searchAngle;
@@ -184,8 +192,10 @@ float computeShadowMapCoefficient(
 	float centerAngle = 0.0;
 	int blockerCnt = 0;
 
-	if (centerBlockerZ < centerFragZ - errorMargin) {
-		float b = clamp(softShadowBlurAngle(softRadius, max(centerFragZ - centerBlockerZ, 0.0), centerBlockerZ, lightDist), minBlurRel, searchAngle);
+	if (centerBlockerZ < centerFragZ - blockerMargin) {
+		float blockerDist = centerBlockerZ * secFallAngle;
+		float gap = max(lightDist - blockerDist, 0.0);
+		float b = clamp(softShadowBlurAngle(softRadius, gap, blockerDist, lightDist), minBlurRel, searchAngle);
 		minAngle = min(minAngle, b);
 		maxAngle = max(maxAngle, b);
 		centerAngle = b;
@@ -199,10 +209,13 @@ float computeShadowMapCoefficient(
 		vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 		float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 		float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-		float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
+		float slopeRatio = isEntity ? 1.0 : clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.5, 2.0);
+		float distCoeff = slopeRatio * (dotDpL * secFallAngle);
 		float fragZ = centerFragZ * distCoeff;
-		if (blockerZ < fragZ - errorMargin) {
-			float b = clamp(softShadowBlurAngle(softRadius, max(fragZ - blockerZ, 0.0), blockerZ, lightDist), minBlurRel, searchAngle);
+		if (blockerZ < fragZ - blockerMargin) {
+			float blockerDist = blockerZ / max(dotDpL, 1e-4);
+			float gap = min((fragZ - blockerZ) / max(dotDpL, 1e-4), max(lightDist - blockerDist, 0.0));
+			float b = clamp(softShadowBlurAngle(softRadius, gap, blockerDist, lightDist), minBlurRel, searchAngle);
 			minAngle = min(minAngle, b);
 			maxAngle = max(maxAngle, b);
 			blockerCnt++;
@@ -210,7 +223,7 @@ float computeShadowMapCoefficient(
 	}
 
 	if (blockerCnt == 0)
-		return fallAngleLimiter;
+		return lit * fallAngleLimiter;
 
 	float blurNear = max(minAngle, minBlurRel);
 	float blurFar = max(maxAngle, blurNear);
@@ -235,16 +248,16 @@ float computeShadowMapCoefficient(
 
 		float bN = softShadowTapBlocker(
 			shadowMap, shadowRect, L, orthoAxisX, orthoAxisY, sp, blurNear,
-			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle
+			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
 		);
-		if (bN > 0.0)
+		if (bN >= 0.0)
 			occNear += sampleWeight;
 
-		float bF = softShadowTapBlocker(
+		float bF = (isMultiLayer > 0.01) ? softShadowTapBlocker(
 			shadowMap, shadowRect, L, orthoAxisX, orthoAxisY, sp, blurFar,
-			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle
-		);
-		if (bF > 0.0) {
+			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
+		) : bN;
+		if (bF >= 0.0) {
 			float farShare = mix(1.0, smoothstep(0.6 * splitBlur, 1.3 * splitBlur, bF), isMultiLayer);
 			occFar += sampleWeight * farShare;
 		}
@@ -269,7 +282,6 @@ vec4 computeShadowMapHardAndDualGap(
 	sampler2D shadowMap, vec4 shadowRect,
 	int softQuality, float softRadius, bool shadowMapCullFrontHack
 ) {
-	softRadius *= u_lightRadiusScale;
 	float shadowMapResolution = (textureSize(shadowMap, 0).x * shadowRect.w);
 
 	vec3 L = normalize(worldFromLight);
@@ -292,12 +304,14 @@ vec4 computeShadowMapHardAndDualGap(
 #endif
 	float lightDist = max(length(worldFromLight), 1e-4);
 	float secFallAngle = lightDist / maxAbsL;
+	// Positive margin for genuine foreground blocker distance (prevents grazing floor backfaces from collapsing dNear to 0)
+	float blockerMargin = 2.5 * maxAbsL / ( shadowMapResolution * max(lightFallAngle, 0.1) );
 
 	float dNear = 1e9;
 	float dFar = -1.0;
 	float centerGap = -1.0;
-	if (centerBlockerZ < centerFragZ - errorMargin) {
-		centerGap = max(centerFragZ - centerBlockerZ, 0.0) * secFallAngle;
+	if (centerBlockerZ < centerFragZ - 0.5 * blockerMargin) {
+		centerGap = clamp(lightDist - centerBlockerZ * secFallAngle, 0.0, lightDist);
 		dNear = min(dNear, centerGap);
 		dFar = max(dFar, centerGap);
 	}
@@ -309,7 +323,7 @@ vec4 computeShadowMapHardAndDualGap(
 		vec3 orthoAxisX = normalize(cross(L, nonCollinear));
 		vec3 orthoAxisY = cross(L, orthoAxisX);
 
-		float searchAngle = clamp(max(6.0 * softRadius / max(lightDist, 10.0), 0.02), 0.02, 0.35);
+		float searchAngle = clamp(max(0.025 * max(softRadius, 0.0), 0.35 * max(softRadius, 0.0) / max(lightDist, 10.0)), 0.015, 0.12);
 		mat2 patternRot = softShadowsPatternRotation();
 
 		for (int i = 0; i < softQuality; i++) {
@@ -318,10 +332,11 @@ vec4 computeShadowMapHardAndDualGap(
 			vec3 perturbedLightDir = normalize(L + searchAngle * (sp.x * orthoAxisX + sp.y * orthoAxisY));
 			float blockerZ = ShadowAtlasForVector(shadowMap, shadowRect, perturbedLightDir);
 			float dotDpL = max(max(abs(perturbedLightDir.x), abs(perturbedLightDir.y)), abs(perturbedLightDir.z));
-			float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.25, 4.0) * (dotDpL * secFallAngle);
+			float distCoeff = clamp(max(lightFallAngle, 0.05) / max(-dot(worldNormal, perturbedLightDir), 0.05), 0.5, 2.0) * (dotDpL * secFallAngle);
 			float fragZ = centerFragZ * distCoeff;
-			if (blockerZ < fragZ - errorMargin) {
-				float tapGap = max(fragZ - blockerZ, 0.0) * secFallAngle;
+			if (blockerZ < fragZ - blockerMargin) {
+				float blockerDist = blockerZ / max(dotDpL, 1e-4);
+				float tapGap = min((fragZ - blockerZ) / max(dotDpL, 1e-4), max(lightDist - blockerDist, 0.0));
 				dNear = min(dNear, tapGap);
 				dFar = max(dFar, tapGap);
 			}

@@ -25,7 +25,7 @@ uniform int u_shadowCapture;	// r_shadowCapture: output the shadow term of this 
 #pragma tdm_include "stages/interaction/interaction.common.fs.glsl"
 #define TDM_allow_ARB_texture_gather STGATILOV_USEGATHER
 #define SHADOWMAP_NO_FALL_ANGLE_LIMITER 1
-#pragma tdm_include "tdm_shadowmaps.glsl"	// declares u_lightRadiusScale, used by the soft stencil code below too
+#pragma tdm_include "tdm_shadowmaps.glsl"	// alpha-tested foliage/grate shadows
 #pragma tdm_include "tdm_shadowstencilsoft.glsl"
 
 uniform vec4 u_shadowRect;

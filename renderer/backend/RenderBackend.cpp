@@ -338,7 +338,7 @@ static void WriteShadowCapture( const viewDef_t *viewDef, const viewLight_t *vLi
 	json += va( "\t\"caster_surfaces\": %d,\n\t\"caster_triangles\": %d,\n\t\"caster_surfaces_without_cpu_geometry\": %d,\n", numSurfaces, numTris, numSkipped );
 	json += "\t\"note\": \"casters are in the model pose (GPU skinned models are not deformed); ambient_tris of surfaces with shadow volumes or shadow map triangles\",\n";
 	static const char *cvarNames[] = {
-		"r_shadows", "r_softShadowsQuality", "r_softShadowsRadius", "r_softShadowsLightRadiusScale", "r_stencilSoftMaxBlur",
+		"r_shadows", "r_softShadowsQuality", "r_softShadowsRadius", "r_stencilSoftMaxBlur",
 		"r_softShadowsWedgeMinBlur", "r_softShadowsWedgeMinAngle", "r_softShadowsWedgeFallback", "r_softShadowsWedgeFallbackInner", "r_softShadowsWedgeLodDist", "r_softShadowsWedgeSelfBias",
 		"r_shadowMapScreenSoft", "r_shadowMapSize", "r_softShadowsFilter",
 		"r_fboColorBits", "r_multiSamples", "r_fboResolution"

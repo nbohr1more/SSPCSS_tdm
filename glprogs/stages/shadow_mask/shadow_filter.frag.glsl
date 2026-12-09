@@ -46,7 +46,6 @@ uniform vec4 u_region;	// inclusive pixel bounds (x1, y1, x2, y2)
 #if SSPCSS_PASS == 0
 
 uniform float u_softRadius;
-uniform float u_lightRadiusScale;
 uniform float u_stencilSoftMaxBlur;
 
 #if SSPCSS_STENCIL
@@ -216,12 +215,13 @@ void main() {
 		vec4 silC = texelFetch(u_silhouetteTexture, silPix, 0);
 		if (silC.r < 2.5e4) {
 			gapPrimC = max(rawLightDist - silC.g, 0.05);
-			// Compact 4-tap post-JFA bilateral centroid (+/- 5 half-res texels = +/- 10 full-res px)
+			// Compact 4-tap post-JFA bilateral centroid (+/- 5 half-res texels = +/- 10 full-res px):
+			// take min(gN) for dNear so foreground overlaps never widen and wash out, and average gF for smooth far penumbras
 			const ivec2 centOffs[5] = ivec2[5](
 				ivec2(0, 0), ivec2(-5, -5), ivec2(5, -5), ivec2(-5, 5), ivec2(5, 5)
 			);
 			float zBand = 0.02 * zC + 0.5;
-			float sumN = 0.0;
+			float minN = 1e9;
 			float sumF = 0.0;
 			float cnt = 0.0;
 			for (int k = 0; k < 5; ++k) {
@@ -242,12 +242,12 @@ void main() {
 				if (gF <= 0.05)
 					continue;
 				float gN = max(rawLightDist - sk.g, 0.05);
-				sumN += gN;
+				minN = min(minN, gN);
 				sumF += max(gF, gN);
 				cnt += 1.0;
 			}
 			if (cnt > 0.0) {
-				dNear = sumN / cnt;
+				dNear = minN;
 				dFar = sumF / cnt;
 			}
 		}
@@ -258,10 +258,11 @@ void main() {
 		int blockerSteps = clamp(u_softQuality / 2, 4, 12);
 		vec2 uvMin = (vec2(regMin) + 0.5) * pixSize;
 		vec2 uvMax = (vec2(regMax) + 0.5) * pixSize;
+		float searchRadius = max(u_softRadius, 0.1) * max(0.06, 0.005 * rawLightDist);
 		vec2 occ = sspcssContactBlockerDist(
 			u_depthTexture, u_projectionMatrix,
 			P_v, N_v, L_dir, rawLightDist,
-			max(u_softRadius * u_lightRadiusScale, 0.1), maxSearchDist, ign2, blockerSteps,
+			searchRadius, maxSearchDist, ign2, blockerSteps,
 			uvMin, uvMax
 		);
 		dNear = occ.x;
@@ -283,23 +284,27 @@ void main() {
 	dFar = maskC.a;
 #endif
 
-	// Pure PCSS penumbra width: w = lrPhys * gap / blockerZ, where lrPhys = r_softShadowsRadius * r_softShadowsLightRadiusScale
-	float lrPhys = max(u_softRadius * u_lightRadiusScale, 0.0);
+	// Pure PCSS penumbra width matching wedge physical scale: R(bZ) = u_softRadius * max(0.06, 0.01 * bZ), w = R(bZ) * gap / bZ
+	float softRad = max(u_softRadius, 0.0);
+	float minBZ = max(0.06, 0.02 * rawLightDist);
 	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
 	float minWorldBlur = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float wNear, wFar;
 	if (dNear >= 0.0) {
 		float dFarEff = max(dFar, dNear);
-		float bZN = max(rawLightDist - dNear, max(lrPhys, 0.05 * rawLightDist));
-		float bZF = max(rawLightDist - dFarEff, max(lrPhys, 0.05 * rawLightDist));
-		wNear = lrPhys * dNear / bZN;
-		wFar  = lrPhys * dFarEff / bZF;
+		float bZN = max(rawLightDist - dNear, minBZ);
+		float bZF = max(rawLightDist - dFarEff, minBZ);
+		float rN = softRad * max(0.06, 0.01 * bZN);
+		float rF = softRad * max(0.06, 0.01 * bZF);
+		wNear = rN * dNear / bZN;
+		wFar  = rF * dFarEff / bZF;
 	} else {
 #if SSPCSS_STENCIL
 		float dFb = 0.75 * min(clamp(0.25 * rawLightDist, 52.0, 140.0), rawLightDist * 0.75);
-		float bZFb = max(rawLightDist - dFb, max(lrPhys, 0.05 * rawLightDist));
-		wNear = wFar = lrPhys * dFb / bZFb;
+		float bZFb = max(rawLightDist - dFb, minBZ);
+		float rFb = softRad * max(0.06, 0.01 * bZFb);
+		wNear = wFar = rFb * dFb / bZFb;
 #else
 		wNear = wFar = 0.0;
 #endif
