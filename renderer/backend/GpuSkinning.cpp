@@ -69,6 +69,7 @@ struct SkinShadowUniforms : GLSLUniformGroup {
 	DEFINE_UNIFORM( mat4, projectionMatrix )
 	DEFINE_UNIFORM( mat4, modelViewMatrix )
 	DEFINE_UNIFORM( vec4, localLightOrigin )
+	DEFINE_UNIFORM( float, distScale )
 	DEFINE_UNIFORM( sampler, verts )
 	DEFINE_UNIFORM( sampler, silEdges )
 	DEFINE_UNIFORM( sampler, indexes )
@@ -1031,6 +1032,56 @@ void GpuSkinning::DrawShadowWedge( GLSLProgram *program, const drawSurf_t *surf,
 	uniforms->numTris.Set( numTris );
 
 	qglDrawArrays( GL_POINTS, 0, numEdges );
+}
+
+void GpuSkinning::DrawShadowSilhouette( GLSLProgram *program, const drawSurf_t *surf, const idVec3 &localLightOrigin, float distScale ) {
+	if ( !surf->shadowCache.IsSkinnedBuffer() || !surf->ambientCache.IsValid() ) {
+		return;
+	}
+	const bool staticVerts = surf->ambientCache.isStatic;
+	if ( staticVerts ? !shadowStaticUsable : !shadowBufferUsable ) {
+		return;
+	}
+	GLuint edgeTexture, indexTexture;
+	int numEdges, numTris;
+	{
+		std::lock_guard<std::mutex> lock( meshMutex );
+		const int index = surf->shadowCache.offset;
+		if ( index < 0 || index >= (int)meshes.size() || !meshes[index]->inUse ) {
+			return;
+		}
+		MeshEntry &mesh = *meshes[index];
+		if ( !mesh.data.topologyOnly && staticVerts ) {
+			return;
+		}
+		EnsureGl( mesh );
+		edgeTexture = mesh.textures[3];
+		indexTexture = mesh.textures[2];
+		numEdges = mesh.data.numSilEdges;
+		numTris = mesh.data.numIndexes / 3;
+	}
+	const int sideVerts = std::min( surf->numIndexes, 6 * numEdges );
+	if ( sideVerts <= 0 ) {
+		return;
+	}
+	const int savedTmu = backEnd.glState.currenttmu;
+	qglActiveTexture( GL_TEXTURE0 + SHADOW_VERT_UNIT );
+	qglBindTexture( GL_TEXTURE_BUFFER, staticVerts ? shadowStaticVertTexture : shadowVertTexture );
+	qglActiveTexture( GL_TEXTURE0 + SHADOW_EDGE_UNIT );
+	qglBindTexture( GL_TEXTURE_BUFFER, edgeTexture );
+	qglActiveTexture( GL_TEXTURE0 + SHADOW_INDEX_UNIT );
+	qglBindTexture( GL_TEXTURE_BUFFER, indexTexture );
+	qglActiveTexture( GL_TEXTURE0 + savedTmu );
+
+	SkinShadowUniforms *uniforms = program->GetUniformGroup<SkinShadowUniforms>();
+	uniforms->modelViewMatrix.Set( surf->space->modelViewMatrix );
+	uniforms->localLightOrigin.Set( idVec4( localLightOrigin, 0.0f ) );
+	uniforms->distScale.Set( distScale );
+	uniforms->vertBase.Set( (int)( surf->ambientCache.offset / sizeof( float ) ) );
+	uniforms->numEdges.Set( numEdges );
+	uniforms->numTris.Set( numTris );
+
+	qglDrawArrays( GL_TRIANGLES, 0, sideVerts );
 }
 
 void GpuSkinning::DrawShadowVolume( const drawSurf_t *surf, const idVec3 &localLightOrigin ) {

@@ -206,9 +206,8 @@ void InteractionStage::DrawInteractions( const viewDef_t *viewDef, const viewLig
 
 	// Unified separable SSPCSS pre-pass:
 	// - Shadow maps: Mask -> H -> V for DSL_GLOBAL (entities keep light-space PCSS).
-	// - Stencil shadows: H -> V once per light (using stencil mipmap early-out).
-	//   If no localShadows exist, run during DSL_LOCAL and reuse softImage for DSL_GLOBAL.
-	//   If localShadows exist, run once for DSL_GLOBAL after localShadows+mipmaps complete.
+	// - Stencil shadows: H -> V for DSL_LOCAL when globalShadows exist (cached for DSL_GLOBAL if no localShadows exist),
+	//   then H -> V for DSL_GLOBAL after localShadows+mipmaps+silhouettes complete.
 	screenSoftReady = false;
 	if ( vLight->shadowMapPage.width > 0 ) {
 		screenSoftCachedLight = nullptr;
@@ -218,9 +217,9 @@ void InteractionStage::DrawInteractions( const viewDef_t *viewDef, const viewLig
 	} else {
 		if ( list == DSL_LOCAL ) {
 			screenSoftCachedLight = nullptr;
-			if ( vLight->globalShadows && !vLight->localShadows ) {
+			if ( vLight->globalShadows ) {
 				screenSoftReady = FillScreenSoftShadow( viewDef, vLight, stencilShadowMipmaps );
-				if ( screenSoftReady ) {
+				if ( screenSoftReady && !vLight->localShadows ) {
 					screenSoftCachedLight = vLight;
 				}
 			}

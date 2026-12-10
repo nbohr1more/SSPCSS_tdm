@@ -234,9 +234,8 @@ float computeShadowMapCoefficient(
 	float occFar = 0.0;
 	float wSum = 0.25;
 	if (centerBlockerZ < centerFragZ - errorMargin) {
-		float nearShareC = mix(1.0, 1.0 - smoothstep(1.00 * splitBlur, 1.40 * splitBlur, centerAngle), isMultiLayer);
-		float farShareC  = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, centerAngle), isMultiLayer);
-		occNear += 0.25 * nearShareC;
+		float farShareC = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, centerAngle), isMultiLayer);
+		occNear += 0.25;
 		occFar  += 0.25 * farShareC;
 	}
 
@@ -252,8 +251,7 @@ float computeShadowMapCoefficient(
 			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
 		);
 		if (bN >= 0.0) {
-			float nearShare = mix(1.0, 1.0 - smoothstep(1.00 * splitBlur, 1.40 * splitBlur, bN), isMultiLayer);
-			occNear += sampleWeight * nearShare;
+			occNear += sampleWeight;
 		}
 
 		float bF = (isMultiLayer > 0.01) ? softShadowTapBlocker(
@@ -349,22 +347,18 @@ vec4 computeShadowMapHardAndDualGap(
 		dNear = -1.0;
 
 	float hardBase = clamp(lit, 0.0, 1.0);
-	float hardNear = hardBase;
 	float hardFar = hardBase;
 	if (dNear >= 0.0 && dFar > 0.0) {
 		float effCenterGap = (centerGap >= 0.0) ? centerGap : (hardBase < 0.999 ? 0.0 : -1.0);
 		if (effCenterGap >= 0.0) {
-			// Symmetrically isolate near and far shadow layers so far penumbras are never crushed by near-kernel blur
-			// and near contact shadows never smear into giant far halos
+			// Isolate near contact shadows from far halos while keeping hardNear untouched to avoid umbra leaks
 			float multiLayer = smoothstep(1.50, 2.20, dFar / max(dNear, 0.5));
 			float splitGap = sqrt(max(dNear, 0.5) * max(dFar, 0.5));
-			float farWeight  = smoothstep(0.60 * splitGap, 1.00 * splitGap, effCenterGap);
-			float nearWeight = 1.0 - smoothstep(1.00 * splitGap, 1.40 * splitGap, effCenterGap);
-			hardFar  = mix(hardBase, 1.0, multiLayer * (1.0 - farWeight));
-			hardNear = mix(hardBase, 1.0, multiLayer * (1.0 - nearWeight));
+			float farWeight = smoothstep(0.60 * splitGap, 1.00 * splitGap, effCenterGap);
+			hardFar = mix(hardBase, 1.0, multiLayer * (1.0 - farWeight));
 		}
 	}
-	return vec4(hardNear, hardFar, dNear, dFar);
+	return vec4(hardBase, hardFar, dNear, dFar);
 }
 
 // Debug helper: describes the decision of the central shadow map sample (no soft shadows).

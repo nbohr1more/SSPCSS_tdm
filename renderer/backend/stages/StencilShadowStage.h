@@ -33,7 +33,7 @@ public:
 	// Silhouette distances (r_shadows 1): draws the shadow volumes of CPU generated surfaces once more into a half-res buffer
 	// and spreads the distance of the silhouette edge from the light over the neighbourhood (jump flooding).
 	// Pass 0 of SSPCSS uses it directly for blocker gaps. Call before DrawStencilShadows.
-	void FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor );
+	void FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor, bool includeGlobal = true, bool includeLocal = true );
 	idImage *GetSilhouetteImage() const { return silhouetteFilled ? silhouetteResult : nullptr; }
 	void ResetSilhouetteBuffer() { silhouetteFilled = false; }
 
@@ -63,6 +63,7 @@ private:
 	idImageScratch *silhouetteImage[2] = { nullptr, nullptr };
 	FrameBuffer *silhouetteFbo[2] = { nullptr, nullptr };
 	GLSLProgram *silhouetteShader = nullptr;
+	GLSLProgram *silhouetteGpuShader = nullptr;
 	GLSLProgram *silhouetteJfaShader = nullptr;
 	idImage *silhouetteResult = nullptr;
 	int silhouetteDiv = 1;

@@ -118,10 +118,11 @@ public:
 	// backend: draws shadow volume of the surface, surf->shadowCache is handle of the mesh, surf->ambientCache is skinned vertices
 	void DrawShadowVolume( const drawSurf_t *surf, const idVec3 &localLightOrigin );
 
-	// GPU penumbra wedges (r_shadows 3)
+	// GPU penumbra wedges (r_shadows 3) and silhouette distances (r_shadows 1)
 	void InitWedgeProgram( GLSLProgram *program );
 	bool BeginWedgeDraw();
 	void DrawShadowWedge( GLSLProgram *program, const drawSurf_t *surf, const idVec3 &localLightOrigin );
+	void DrawShadowSilhouette( GLSLProgram *program, const drawSurf_t *surf, const idVec3 &localLightOrigin, float distScale );
 
 	// r_gpuShadowsDynamic: non-skinned surfaces (moving props with static vertices) can have GPU shadow volumes too
 	// frontend: registers topology of the surface (copied, once), returns false if the shadow cannot be done on GPU

@@ -15,6 +15,11 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 #version 330 core
 
 #pragma tdm_include "tdm_utils.glsl"
+#pragma tdm_define "SKIN_SDIST"
+
+#ifndef SKIN_SDIST
+#define SKIN_SDIST 0
+#endif
 
 // Stencil shadow volume of a GPU-skinned surface, generated from scratch by the vertex shader.
 // It does what R_CreateVertexProgramTurboShadowVolume does on CPU, but without any CPU work:
@@ -27,6 +32,10 @@ Project: The Dark Mod (http://www.thedarkmod.com/)
 uniform mat4 u_projectionMatrix;
 uniform mat4 u_modelViewMatrix;
 uniform vec4 u_localLightOrigin;
+#if SKIN_SDIST
+uniform float u_distScale;
+out float v_dist;
+#endif
 
 uniform samplerBuffer u_verts;		// dynamic vertex buffer as floats: skinned idDrawVert (15 floats per vertex)
 uniform isamplerBuffer u_silEdges;	// ivec4 per edge: triangle1, triangle2, vertex1, vertex2
@@ -51,19 +60,13 @@ bool isFacing(int tri) {
 	return dot(n, u_localLightOrigin.xyz - p1) >= 0.0;
 }
 
-vec4 shadowVertex(int idx) {
-	vec3 p = getPos(idx >> 1);
-	if ((idx & 1) != 0) {
-		// project vertex position to infinity
-		return vec4(p - u_localLightOrigin.xyz, 0.0);
-	}
-	return vec4(p, 1.0);
-}
-
 void main() {
 	int vid = gl_VertexID;
 	// degenerate by default
 	gl_Position = vec4(0.0);
+#if SKIN_SDIST
+	v_dist = 0.0;
+#endif
 	int idx = -1;
 
 	if (vid < 6 * u_numEdges) {
@@ -100,6 +103,11 @@ void main() {
 	}
 
 	if (idx >= 0) {
-		gl_Position = objectPosToClip(shadowVertex(idx), u_modelViewMatrix, u_projectionMatrix);
+		vec3 p = getPos(idx >> 1);
+#if SKIN_SDIST
+		v_dist = length(p - u_localLightOrigin.xyz) * u_distScale;
+#endif
+		vec4 sv = ((idx & 1) != 0) ? vec4(p - u_localLightOrigin.xyz, 0.0) : vec4(p, 1.0);
+		gl_Position = objectPosToClip(sv, u_modelViewMatrix, u_projectionMatrix);
 	}
 }

@@ -321,6 +321,7 @@ void StencilShadowStage::ShutdownSilhouette() {
 		}
 	}
 	silhouetteShader = nullptr;
+	silhouetteGpuShader = nullptr;
 	silhouetteJfaShader = nullptr;
 	silhouetteResult = nullptr;
 	silhouetteWidth = silhouetteHeight = -1;
@@ -353,6 +354,16 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 		"stages/stencil/stencil_sdist.vert.glsl",
 		"stages/stencil/stencil_sdist.frag.glsl"
 	);
+	silhouetteGpuShader = programManager->LoadFromGenerator( "stencil_sdist_gpu",
+		[]( GLSLProgram *program ) {
+			idHashMapDict defines;
+			defines["SKIN_SDIST"] = "1";
+			program->AttachVertexShader( "stages/skinning/skin_shadow.vert.glsl", defines );
+			program->AttachFragmentShader( "stages/stencil/stencil_sdist.frag.glsl" );
+			program->Link();
+			gpuSkinning.InitWedgeProgram( program );
+		}
+	);
 	silhouetteJfaShader = programManager->LoadFromFiles(
 		"stencil_sdist_jfa",
 		"fullscreen_tri.vert.glsl",
@@ -363,7 +374,7 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 	silhouetteDiv = div;
 }
 
-void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor ) {
+void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, const viewLight_t *vLight, const idScreenRect &lightScissor, bool includeGlobal, bool includeLocal ) {
 	silhouetteFilled = false;
 	silhouetteResult = nullptr;
 	if ( viewDef->IsLightGem() || viewDef->isSubview || !r_softShadowsQuality.GetBool() )
@@ -374,7 +385,11 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 		return;
 	if ( R_SoftShadowsWedgeMode() || r_shadows.GetInteger() != 1 )
 		return;	// wedges (r_shadows 3) are not touched
-	if ( !vLight->globalShadows && !vLight->localShadows )
+	const drawSurf_t *lists[2] = {
+		includeGlobal ? vLight->globalShadows : nullptr,
+		includeLocal ? vLight->localShadows : nullptr
+	};
+	if ( !lists[0] && !lists[1] )
 		return;
 	int width = frameBuffers->shadowStencilFbo->Width();
 	int height = frameBuffers->shadowStencilFbo->Height();
@@ -384,8 +399,8 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 
 	static const int div = 2;
 	static const int floodPx = 62;
-	static const float reachPx = 2.5f;
-	static const float bandPx = 24.0f;
+	static const float reachPx = 3.0f;
+	static const float bandPx = 40.0f;
 	static const float selfBiasPx = 3.0f;
 	if ( !silhouetteFbo[0] || silhouetteWidth != width || silhouetteHeight != height || silhouetteDiv != div )
 		InitSilhouette( width, height, div );
@@ -435,6 +450,9 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	GL_SelectTexture( 0 );
 	globalImages->currentDepthImage->Bind();
 
+	idVec3 lightPosView;
+	R_LocalPointToGlobal( viewDef->worldSpace.modelViewMatrix, vLight->globalLightOrigin, lightPosView );
+
 	silhouetteShader->Activate();
 	SilhouetteUniforms *su = silhouetteShader->GetUniformGroup<SilhouetteUniforms>();
 	su->depthTexture.Set( 0 );
@@ -442,18 +460,18 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	su->bandPx.Set( bandPx );
 	su->reachPx.Set( reachPx );
 	su->div.Set( div );
-	{
-		idVec3 lightPosView;
-		R_LocalPointToGlobal( viewDef->worldSpace.modelViewMatrix, vLight->globalLightOrigin, lightPosView );
-		su->lightPosView.Set( lightPosView );
-		su->selfBiasPx.Set( selfBiasPx );
-	}
+	su->lightPosView.Set( lightPosView );
+	su->selfBiasPx.Set( selfBiasPx );
 
-	const drawSurf_t *lists[2] = { vLight->globalShadows, vLight->localShadows };
+	idList<const drawSurf_t*> gpuSurfs;
 	for ( int l = 0; l < 2; l++ ) {
 		for ( const drawSurf_t *surf = lists[l]; surf; surf = surf->nextOnLight ) {
-			if ( !surf->shadowCache.IsValid() || surf->shadowCache.IsSkinnedBuffer() || surf->scissorRect.IsEmptyWithZ() ) {
-				continue;	// volumes generated on GPU are not covered: the pre-pass falls back to the search
+			if ( !surf->shadowCache.IsValid() || surf->scissorRect.IsEmptyWithZ() ) {
+				continue;
+			}
+			if ( surf->shadowCache.IsSkinnedBuffer() ) {
+				gpuSurfs.AddGrow( surf );
+				continue;
 			}
 			vertexCache.VertexPosition( surf->shadowCache, ATTRIB_SHADOW );
 
@@ -465,6 +483,26 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 			su->distScale.Set( idMath::Sqrt( m[0] * m[0] + m[1] * m[1] + m[2] * m[2] ) );
 
 			RB_DrawElementsWithCounters( surf, DCK_SHADOW );
+		}
+	}
+	if ( gpuSurfs.Num() > 0 && silhouetteGpuShader && gpuSkinning.BeginWedgeDraw() ) {
+		silhouetteGpuShader->Activate();
+		SilhouetteUniforms *gsu = silhouetteGpuShader->GetUniformGroup<SilhouetteUniforms>();
+		gsu->depthTexture.Set( 0 );
+		gsu->projectionMatrix.Set( viewDef->projectionMatrix );
+		gsu->bandPx.Set( bandPx );
+		gsu->reachPx.Set( reachPx );
+		gsu->div.Set( div );
+		gsu->lightPosView.Set( lightPosView );
+		gsu->selfBiasPx.Set( selfBiasPx );
+
+		for ( int i = 0; i < gpuSurfs.Num(); i++ ) {
+			const drawSurf_t *surf = gpuSurfs[i];
+			idVec3 localLightOrigin;
+			R_GlobalPointToLocal( surf->space->modelMatrix, vLight->globalLightOrigin, localLightOrigin );
+			const float *m = surf->space->modelMatrix;
+			float distScale = idMath::Sqrt( m[0] * m[0] + m[1] * m[1] + m[2] * m[2] );
+			gpuSkinning.DrawShadowSilhouette( silhouetteGpuShader, surf, localLightOrigin, distScale );
 		}
 	}
 	qglBlendEquation( GL_FUNC_ADD );

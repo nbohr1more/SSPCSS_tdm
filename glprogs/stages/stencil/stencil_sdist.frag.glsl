@@ -39,21 +39,24 @@ void main() {
 		discard;
 	float zsE = depthToZ( u_projectionMatrix, zs );
 	float pixW = abs( zsE ) * 2.0 / ( u_projectionMatrix[1][1] * float( textureSize( u_depthTexture, 0 ).y ) );
-	if ( abs( zqE - zsE ) > u_bandPx * pixW + 0.5 )
+	float pixB = pixW * float( u_div );
+	ivec2 sz = textureSize( u_depthTexture, 0 );
+	float zsx = depthToZ( u_projectionMatrix, texelFetch( u_depthTexture, clamp( fullPix + ivec2( u_div, 0 ), ivec2( 0 ), sz - ivec2( 1 ) ), 0 ).r );
+	float zsy = depthToZ( u_projectionMatrix, texelFetch( u_depthTexture, clamp( fullPix + ivec2( 0, u_div ), ivec2( 0 ), sz - ivec2( 1 ) ), 0 ).r );
+	vec2 dzs = vec2( zsx - zsE, zsy - zsE );
+	// a jump of the scene depth (edge of an object) is not a slope of the receiver
+	if ( abs( dzs.x ) > 8.0 * pixB ) dzs.x = 0.0;
+	if ( abs( dzs.y ) > 8.0 * pixB ) dzs.y = 0.0;
+	float slope = length( dzq - dzs );
+	float maxBand = u_bandPx * pixW + 0.5;
+	if ( u_reachPx > 0.0 )
+		maxBand = max( maxBand, min( u_reachPx, 3.0 ) * min( slope, 25.0 * pixB ) );
+	if ( abs( zqE - zsE ) > maxBand )
 		discard;
 	if ( u_reachPx > 0.0 ) {
 		// Only the part of the volume surface which meets the receiver matters: a pixel whose camera ray crosses a side quad in the air
 		// between the blocker and the receiver (inside the umbra, or around the blocker) is far from that line, and the quad there belongs
 		// to some other silhouette edge. Distance to the line in pixels = depth difference / how fast it changes per pixel.
-		ivec2 sz = textureSize( u_depthTexture, 0 );
-		float zsx = depthToZ( u_projectionMatrix, texelFetch( u_depthTexture, clamp( fullPix + ivec2( u_div, 0 ), ivec2( 0 ), sz - ivec2( 1 ) ), 0 ).r );
-		float zsy = depthToZ( u_projectionMatrix, texelFetch( u_depthTexture, clamp( fullPix + ivec2( 0, u_div ), ivec2( 0 ), sz - ivec2( 1 ) ), 0 ).r );
-		vec2 dzs = vec2( zsx - zsE, zsy - zsE );
-		float pixB = pixW * float( u_div );
-		// a jump of the scene depth (edge of an object) is not a slope of the receiver
-		if ( abs( dzs.x ) > 8.0 * pixB ) dzs.x = 0.0;
-		if ( abs( dzs.y ) > 8.0 * pixB ) dzs.y = 0.0;
-		float slope = length( dzq - dzs );
 		float distPx = abs( zqE - zsE ) / max( slope, 1e-6 );
 		// quads (almost) parallel to the receiver: the depth difference itself is tiny
 		if ( distPx > u_reachPx && abs( zqE - zsE ) > 0.75 * pixB )

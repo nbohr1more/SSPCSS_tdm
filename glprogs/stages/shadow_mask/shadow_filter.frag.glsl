@@ -128,15 +128,14 @@ void evalStencilNearFar(
 		hFar = 1.0;
 		return;
 	}
+	// Hard invariant: never lift hNear above 0 inside shadowed pixels so solid umbra never leaks.
+	hNear = 0.0;
 	if (stVal >= 130u || multiLayer <= 0.001) {
-		hNear = 0.0;
 		hFar = 0.0;
 		return;
 	}
-	float farWeight  = (gapFar > 0.0) ? smoothstep(0.60 * splitGap, 1.00 * splitGap, gapFar) : 1.0;
-	float nearWeight = (gapNear > 0.0) ? (1.0 - smoothstep(1.00 * splitGap, 1.40 * splitGap, gapNear)) : 1.0;
-	hFar  = mix(0.0, 1.0, multiLayer * (1.0 - farWeight));
-	hNear = mix(0.0, 1.0, multiLayer * (1.0 - nearWeight));
+	float farWeight = (gapFar > 0.0) ? smoothstep(0.60 * splitGap, 1.00 * splitGap, gapFar) : 1.0;
+	hFar = mix(0.0, 1.0, multiLayer * (1.0 - farWeight));
 }
 
 #else
@@ -227,10 +226,10 @@ void main() {
 		if (silC.r < 2.5e4) {
 			gapNearC = max(rawLightDist - silC.g, 0.05);
 			gapFarC  = max(rawLightDist - silC.r, 0.05);
-			// Tight 5-tap post-JFA bilateral neighborhood (+/- 2 half-res texels = +/- 4 full-res px):
+			// Tight 5-tap post-JFA bilateral neighborhood (+/- 1 half-res texel = +/- 2 full-res px):
 			// prevents distant near-blocker edges from bleeding into far shadows, and filters dFar from same-layer taps only
 			const ivec2 centOffs[5] = ivec2[5](
-				ivec2(0, 0), ivec2(-2, -2), ivec2(2, -2), ivec2(-2, 2), ivec2(2, 2)
+				ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
 			);
 			float zBand = 0.02 * zC + 0.5;
 			float minN = 1e9;
@@ -273,8 +272,8 @@ void main() {
 						cntF += 1.0;
 					}
 				}
-				dNear = minN;
 				dFar = cntF > 0.0 ? (sumF / cntF) : maxF;
+				dNear = (stC <= 128u || gapNearC < 1.5 * minN) ? minN : min(gapNearC, dFar);
 			}
 		}
 	}
@@ -320,7 +319,7 @@ void main() {
 	float softRad = max(u_softRadius, 0.0);
 	float minBZ = max(0.06, 0.02 * rawLightDist);
 	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
-	float minWorldBlur = 2.0 * (texSize.y / 1080.0) * pixelWorldSize;
+	float minWorldBlur = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float wNear, wFar;
 	if (dNear >= 0.0) {
@@ -533,7 +532,6 @@ void main() {
 
 	float inv2SigNearY = 0.5 / max(sigmaNearY * sigmaNearY, 0.25);
 	float inv2SigFarY  = 0.5 / max(sigmaFarY  * sigmaFarY,  0.25);
-	float splitSigY = sqrt(max(sigmaNearY, 1e-4) * max(sigmaFarY, 1e-4));
 
 	float sumNear = horizNear;
 	float sumFar  = horizFar;
@@ -570,15 +568,9 @@ void main() {
 				continue;
 
 			vec4 hQ = texelFetch(u_blurHTexture, q, 0);
-			float nearTap = hQ.x;
-			if (layerSplit > 0.001 && hQ.z >= 0.0) {
-				// Prevent single-layer far-shadow neighbors from bleeding dark values into the separated near channel across the multi-layer seam
-				float farTapLeak = smoothstep(0.70 * splitSigY, 1.30 * splitSigY, hQ.z);
-				nearTap = mix(nearTap, 1.0, farTapLeak * layerSplit);
-			}
 			float wn = wGN * wBilat;
 			float wf = wGF * wBilat;
-			sumNear += nearTap * wn;
+			sumNear += hQ.x * wn;
 			sumFar  += hQ.y * wf;
 			sumWNear += wn;
 			sumWFar  += wf;
