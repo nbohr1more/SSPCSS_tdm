@@ -27,7 +27,7 @@ float effectiveLightRadius(float softRadius, float blockerZ) {
 
 // angle (as seen from the light) of the penumbra of a blocker at blockerZ from the light, gap = distance from the blocker to the receiver
 float softShadowBlurAngle(float softRadius, float gap, float blockerZ, float lightDist) {
-	float bZ = max(blockerZ, max(0.06, 0.02 * lightDist));
+	float bZ = max(blockerZ, max(0.06, 0.005 * lightDist));
 	float radius = effectiveLightRadius(softRadius, bZ);
 	return (radius / bZ) * gap / max(lightDist, 1e-4);
 }
@@ -228,13 +228,13 @@ float computeShadowMapCoefficient(
 	float blurNear = max(minAngle, minBlurRel);
 	float blurFar = max(maxAngle, blurNear);
 	float splitBlur = sqrt(blurNear * blurFar);
-	float isMultiLayer = smoothstep(1.50, 2.20, blurFar / max(blurNear, 1e-6));
+	float isMultiLayer = smoothstep(1.60, 2.40, blurFar / max(blurNear, 1e-6));
 
 	float occNear = 0.0;
 	float occFar = 0.0;
 	float wSum = 0.25;
 	if (centerBlockerZ < centerFragZ - errorMargin) {
-		float farShareC = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, centerAngle), isMultiLayer);
+		float farShareC = mix(1.0, smoothstep(0.55 * splitBlur, 0.90 * splitBlur, centerAngle), isMultiLayer);
 		occNear += 0.25;
 		occFar  += 0.25 * farShareC;
 	}
@@ -259,7 +259,7 @@ float computeShadowMapCoefficient(
 			worldNormal, lightFallAngle, centerFragZ, secFallAngle, tapBias, softRadius, lightDist, searchAngle, isEntity
 		) : bN;
 		if (bF >= 0.0) {
-			float farShare = mix(1.0, smoothstep(0.60 * splitBlur, 1.00 * splitBlur, bF), isMultiLayer);
+			float farShare = mix(1.0, smoothstep(0.55 * splitBlur, 0.90 * splitBlur, bF), isMultiLayer);
 			occFar += sampleWeight * farShare;
 		}
 	}
@@ -347,18 +347,26 @@ vec4 computeShadowMapHardAndDualGap(
 		dNear = -1.0;
 
 	float hardBase = clamp(lit, 0.0, 1.0);
+	float hardNear = hardBase;
 	float hardFar = hardBase;
 	if (dNear >= 0.0 && dFar > 0.0) {
 		float effCenterGap = (centerGap >= 0.0) ? centerGap : (hardBase < 0.999 ? 0.0 : -1.0);
 		if (effCenterGap >= 0.0) {
-			// Isolate near contact shadows from far halos while keeping hardNear untouched to avoid umbra leaks
-			float multiLayer = smoothstep(1.50, 2.20, dFar / max(dNear, 0.5));
-			float splitGap = sqrt(max(dNear, 0.5) * max(dFar, 0.5));
-			float farWeight = smoothstep(0.60 * splitGap, 1.00 * splitGap, effCenterGap);
+			float bNear   = softShadowBlurAngle(softRadius, dNear,        max(lightDist - dNear,        0.0), lightDist);
+			float bFar    = softShadowBlurAngle(softRadius, dFar,         max(lightDist - dFar,         0.0), lightDist);
+			float bCenter = softShadowBlurAngle(softRadius, effCenterGap, max(lightDist - effCenterGap, 0.0), lightDist);
+			float minBlur = softShadowBlurAngle(softRadius, 0.5,          max(lightDist - 0.5,          0.0), lightDist);
+			float multiLayer = smoothstep(1.60, 2.40, bFar / max(bNear, max(minBlur, 1e-6)));
+			float splitB = sqrt(max(bNear, max(minBlur, 1e-6)) * max(bFar, max(minBlur, 1e-6)));
+			float farWeight = smoothstep(0.55 * splitB, 0.90 * splitB, bCenter);
 			hardFar = mix(hardBase, 1.0, multiLayer * (1.0 - farWeight));
+			if (centerGap >= 0.0) {
+				float nearLift = smoothstep(0.75 * splitB, 1.05 * splitB, bCenter);
+				hardNear = mix(hardBase, 1.0, multiLayer * nearLift);
+			}
 		}
 	}
-	return vec4(hardBase, hardFar, dNear, dFar);
+	return vec4(hardNear, hardFar, dNear, dFar);
 }
 
 // Debug helper: describes the decision of the central shadow map sample (no soft shadows).

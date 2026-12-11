@@ -119,8 +119,59 @@ vec2 sspcssContactBlockerDist(
 	return minBlockerDist < 1e8 ? vec2(minBlockerDist, maxBlockerDist) : vec2(-1.0);
 }
 
+float sspcssPenumbraWorldWidth(float gap, float rawLightDist, float softRad, float minBZ) {
+	float bZ = max(rawLightDist - gap, minBZ);
+	float r = softRad * max(0.06, 0.01 * bZ);
+	return r * gap / bZ;
+}
+
+bool isStencilOverlapEdge(
+	ivec2 pixX, float zX, float zBand, vec2 seedHalf,
+	ivec2 regMin, ivec2 regMax, float p22, float p32
+) {
+	ivec2 seedPix = clamp(ivec2(seedHalf) * 2 + ivec2(1), regMin, regMax);
+	vec2 delta = vec2(seedPix - pixX);
+	float dist = length(delta);
+	if (dist >= 2.0) {
+		vec2 dir = delta / dist;
+		for (int s = 1; s <= 2; ++s) {
+			ivec2 probe = clamp(ivec2(round(vec2(seedPix) + (2.0 * float(s)) * dir)), regMin, regMax);
+			float dP = texelFetch(u_depthTexture, probe, 0).r;
+			if (dP >= 1.0)
+				continue;
+			float zP = p32 / min(p22 + (2.0 * dP - 1.0), -1e-5);
+			if (abs(zP - zX) > zBand)
+				continue;
+			uint stP = texelFetch(u_stencilTexture, probe, 0).r;
+			if (stP <= 128u)
+				return false;
+			if (stP >= 130u)
+				return true;
+		}
+		return false;
+	}
+	bool sawOverlap = false;
+	bool sawLit = false;
+	for (int k = 0; k < 4; ++k) {
+		ivec2 off = ivec2((k == 0) ? 2 : (k == 1 ? -2 : 0), (k == 2) ? 2 : (k == 3 ? -2 : 0));
+		ivec2 probe = clamp(pixX + off, regMin, regMax);
+		float dP = texelFetch(u_depthTexture, probe, 0).r;
+		if (dP >= 1.0)
+			continue;
+		float zP = p32 / min(p22 + (2.0 * dP - 1.0), -1e-5);
+		if (abs(zP - zX) > zBand)
+			continue;
+		uint stP = texelFetch(u_stencilTexture, probe, 0).r;
+		if (stP <= 128u)
+			sawLit = true;
+		if (stP >= 130u)
+			sawOverlap = true;
+	}
+	return sawOverlap && !sawLit;
+}
+
 void evalStencilNearFar(
-	uint stVal, float gapNear, float gapFar, float splitGap, float multiLayer,
+	uint stVal, float wNearQ, float wFarQ, float splitW, float multiLayer, bool isOverlapEdge,
 	out float hNear, out float hFar
 ) {
 	if (stVal <= 128u) {
@@ -128,14 +179,17 @@ void evalStencilNearFar(
 		hFar = 1.0;
 		return;
 	}
-	// Hard invariant: never lift hNear above 0 inside shadowed pixels so solid umbra never leaks.
-	hNear = 0.0;
 	if (stVal >= 130u || multiLayer <= 0.001) {
+		hNear = 0.0;
 		hFar = 0.0;
 		return;
 	}
-	float farWeight = (gapFar > 0.0) ? smoothstep(0.60 * splitGap, 1.00 * splitGap, gapFar) : 1.0;
-	hFar = mix(0.0, 1.0, multiLayer * (1.0 - farWeight));
+	float farEdgeN = (wNearQ >= 0.0) ? smoothstep(0.75 * splitW, 1.05 * splitW, wNearQ) : 1.0;
+	float farEdgeF = (wFarQ  >= 0.0) ? smoothstep(0.55 * splitW, 0.90 * splitW, wFarQ)  : 1.0;
+	float nearMask = isOverlapEdge ? (1.0 - farEdgeN) : farEdgeN;
+	float farMask  = isOverlapEdge ? farEdgeN         : (1.0 - farEdgeF);
+	hNear = mix(0.0, 1.0, multiLayer * nearMask);
+	hFar  = mix(0.0, 1.0, multiLayer * farMask);
 }
 
 #else
@@ -212,68 +266,111 @@ void main() {
 	float dNear;
 	float dFar;
 
+	float maxKernelPx = computeMaxBlurAxisLength(texSize.y, float(u_softQuality), u_stencilSoftMaxBlur);
+
 #if SSPCSS_STENCIL
 	uint stC = texelFetch(u_stencilTexture, pix, 0).r;
 	float gapNearC = -1.0;
 	float gapFarC = -1.0;
+	vec2 seedHalfC = vec2(-1.0);
+	float zBand = 0.02 * zC + 0.5;
 	dNear = -1.0;
 	dFar = -1.0;
 	ivec2 silMax = ivec2(0);
 	if (u_useSilhouette != 0) {
 		silMax = textureSize(u_silhouetteTexture, 0) - ivec2(1);
+		vec2 silPos = vec2(pix) * 0.5 - 0.5;
+		ivec2 silBase = ivec2(floor(silPos));
+		vec2 silFrac = clamp(silPos - vec2(silBase), 0.0, 1.0);
 		ivec2 silPix = clamp(pix / 2, ivec2(0), silMax);
-		vec4 silC = texelFetch(u_silhouetteTexture, silPix, 0);
-		if (silC.r < 2.5e4) {
-			gapNearC = max(rawLightDist - silC.g, 0.05);
-			gapFarC  = max(rawLightDist - silC.r, 0.05);
-			// Tight 5-tap post-JFA bilateral neighborhood (+/- 1 half-res texel = +/- 2 full-res px):
-			// prevents distant near-blocker edges from bleeding into far shadows, and filters dFar from same-layer taps only
-			const ivec2 centOffs[5] = ivec2[5](
-				ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1)
-			);
-			float zBand = 0.02 * zC + 0.5;
-			float minN = 1e9;
-			float maxF = -1.0;
-			float tapF[5];
-			bool valid[5];
-			for (int k = 0; k < 5; ++k) {
-				valid[k] = false;
-				tapF[k] = 0.0;
-				ivec2 sp = clamp(silPix + centOffs[k], ivec2(0), silMax);
-				vec4 sk = (k == 0) ? silC : texelFetch(u_silhouetteTexture, sp, 0);
-				if (sk.r >= 2.5e4)
-					continue;
-				if (k > 0) {
-					ivec2 dp = clamp(pix + centOffs[k] * 2, regMin, regMax);
-					float dTap = texelFetch(u_depthTexture, dp, 0).r;
-					if (dTap >= 1.0)
-						continue;
-					float zTap = p32 / min(p22 + (2.0 * dTap - 1.0), -1e-5);
-					if (abs(zTap - zC) > zBand)
-						continue;
+		vec4 silCenter = texelFetch(u_silhouetteTexture, silPix, 0);
+		if (silCenter.r < 2.5e4) {
+			gapNearC = max(rawLightDist - silCenter.g, 0.05);
+			gapFarC  = max(rawLightDist - silCenter.r, 0.05);
+			seedHalfC = silCenter.ba;
+		}
+
+		// 2x2 bilinear depth-gated silhouette interpolation eliminates half-res Voronoi block cliffs
+		float tapN[4];
+		float tapF[4];
+		float tapW[4];
+		float maxF = -1.0;
+		float wSumN = 0.0;
+		float sumN = 0.0;
+		for (int k = 0; k < 4; ++k) {
+			tapN[k] = 0.0;
+			tapF[k] = 0.0;
+			tapW[k] = 0.0;
+			ivec2 off = ivec2(k & 1, (k >> 1) & 1);
+			ivec2 sp = clamp(silBase + off, ivec2(0), silMax);
+			vec4 sk = texelFetch(u_silhouetteTexture, sp, 0);
+			if (sk.r >= 2.5e4)
+				continue;
+			ivec2 dp = clamp(sp * 2 + ivec2(1), regMin, regMax);
+			float dTap = texelFetch(u_depthTexture, dp, 0).r;
+			if (dTap >= 1.0)
+				continue;
+			float zTap = p32 / min(p22 + (2.0 * dTap - 1.0), -1e-5);
+			if (abs(zTap - zC) > zBand)
+				continue;
+			float gF = rawLightDist - sk.r;
+			if (gF <= 0.05)
+				continue;
+			float gN = max(rawLightDist - sk.g, 0.05);
+			gF = max(gF, gN);
+			float wx = (off.x == 0) ? (1.0 - silFrac.x) : silFrac.x;
+			float wy = (off.y == 0) ? (1.0 - silFrac.y) : silFrac.y;
+			float w = max(wx * wy, 1e-3);
+			tapN[k] = gN;
+			tapF[k] = gF;
+			tapW[k] = w;
+			maxF = max(maxF, gF);
+			sumN += gN * w;
+			wSumN += w;
+		}
+		if (maxF > 0.0 && wSumN > 0.0) {
+			float sumF = 0.0;
+			float wSumF = 0.0;
+			float farCut = 0.70 * maxF;
+			for (int k = 0; k < 4; ++k) {
+				if (tapW[k] > 0.0 && tapF[k] >= farCut) {
+					sumF += tapF[k] * tapW[k];
+					wSumF += tapW[k];
 				}
-				float gF = rawLightDist - sk.r;
-				if (gF <= 0.05)
-					continue;
-				float gN = max(rawLightDist - sk.g, 0.05);
-				gF = max(gF, gN);
-				valid[k] = true;
-				tapF[k] = gF;
-				minN = min(minN, gN);
-				maxF = max(maxF, gF);
 			}
-			if (maxF > 0.0) {
-				float sumF = 0.0;
-				float cntF = 0.0;
-				float farCut = 0.75 * maxF;
-				for (int k = 0; k < 5; ++k) {
-					if (valid[k] && tapF[k] >= farCut) {
-						sumF += tapF[k];
-						cntF += 1.0;
+			dFar = wSumF > 0.0 ? (sumF / wSumF) : maxF;
+			float avgN = sumN / wSumN;
+			dNear = (stC <= 128u || gapNearC < 0.0) ? avgN : min(gapNearC * 1.25, avgN);
+
+			// Connected shadow probe recovers occluded far-blocker gap without crossing lit floor into unrelated shadows
+			float probeMax = clamp(maxKernelPx, 12.0, 42.0);
+			for (int d = 0; d < 8; ++d) {
+				float ang = 0.78539816 * float(d);
+				vec2 rayDir = vec2(cos(ang), sin(ang));
+				int numSteps = (stC >= 129u) ? 3 : 2;
+				for (int s = 1; s <= numSteps; ++s) {
+					float distPx = (stC >= 129u)
+						? (probeMax * (float(s) / 3.0))
+						: ((s == 1) ? min(probeMax * 0.35, 12.0) : (probeMax * 0.75));
+					ivec2 qp = clamp(pix + ivec2(round(rayDir * distPx)), regMin, regMax);
+					float dQ = texelFetch(u_depthTexture, qp, 0).r;
+					if (dQ >= 1.0)
+						break;
+					float zQ = p32 / min(p22 + (2.0 * dQ - 1.0), -1e-5);
+					if (abs(zQ - zC) > zBand)
+						break;
+					uint stQ = texelFetch(u_stencilTexture, qp, 0).r;
+					if (stQ <= 128u)
+						break;
+					vec2 silQ = texelFetch(u_silhouetteTexture, clamp(qp / 2, ivec2(0), silMax), 0).rg;
+					if (silQ.r < 2.5e4) {
+						vec2 ndcQ = (vec2(qp) + 0.5) * pixSize * 2.0 - 1.0;
+						vec3 Q_v = vec3((ndcQ.x + p20) * zQ * invP00, (ndcQ.y + p21) * zQ * invP11, -zQ);
+						float gFQ = length(u_lightPosView - Q_v) - silQ.r;
+						if (gFQ > dFar)
+							dFar = gFQ;
 					}
 				}
-				dFar = cntF > 0.0 ? (sumF / cntF) : maxF;
-				dNear = (stC <= 128u || gapNearC < 1.5 * minN) ? minN : min(gapNearC, dFar);
 			}
 		}
 	}
@@ -298,9 +395,6 @@ void main() {
 			gapFarC = occ.y;
 		}
 	}
-	float multiLayer = hasSilhouetteSeparation ? smoothstep(1.50, 2.20, dFar / max(dNear, 0.5)) : 0.0;
-	float splitGap = (dNear >= 0.0 && dFar > 0.0) ? sqrt(max(dNear, 0.5) * max(dFar, 0.5)) : 0.0;
-	evalStencilNearFar(stC, gapNearC, gapFarC, splitGap, multiLayer, hardNearC, hardFarC);
 #else
 	vec4 maskC = texelFetch(u_maskTexture, pix, 0);
 	if (maskC.r > 0.999 && maskC.a < 0.0) {
@@ -311,31 +405,23 @@ void main() {
 	hardFarC = maskC.g;
 	dNear = maskC.b;
 	dFar = maskC.a;
-	float multiLayer = (dNear >= 0.0 && dFar > 0.0) ? smoothstep(1.50, 2.20, dFar / max(dNear, 0.5)) : 0.0;
-	float splitGap = (dNear >= 0.0 && dFar > 0.0) ? sqrt(max(dNear, 0.5) * max(dFar, 0.5)) : 0.0;
 #endif
 
 	// Pure PCSS penumbra width matching wedge physical scale: R(bZ) = u_softRadius * max(0.06, 0.01 * bZ), w = R(bZ) * gap / bZ
 	float softRad = max(u_softRadius, 0.0);
-	float minBZ = max(0.06, 0.02 * rawLightDist);
+	float minBZ = max(0.06, 0.005 * rawLightDist);
 	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
 	float minWorldBlur = 3.1 * (texSize.y / 1080.0) * pixelWorldSize;
 
 	float wNear, wFar;
 	if (dNear >= 0.0) {
 		float dFarEff = max(dFar, dNear);
-		float bZN = max(rawLightDist - dNear, minBZ);
-		float bZF = max(rawLightDist - dFarEff, minBZ);
-		float rN = softRad * max(0.06, 0.01 * bZN);
-		float rF = softRad * max(0.06, 0.01 * bZF);
-		wNear = rN * dNear / bZN;
-		wFar  = rF * dFarEff / bZF;
+		wNear = sspcssPenumbraWorldWidth(dNear, rawLightDist, softRad, minBZ);
+		wFar  = sspcssPenumbraWorldWidth(dFarEff, rawLightDist, softRad, minBZ);
 	} else {
 #if SSPCSS_STENCIL
 		float dFb = 0.75 * min(clamp(0.25 * rawLightDist, 52.0, 140.0), rawLightDist * 0.75);
-		float bZFb = max(rawLightDist - dFb, minBZ);
-		float rFb = softRad * max(0.06, 0.01 * bZFb);
-		wNear = wFar = rFb * dFb / bZFb;
+		wNear = wFar = sspcssPenumbraWorldWidth(dFb, rawLightDist, softRad, minBZ);
 #else
 		wNear = wFar = 0.0;
 #endif
@@ -371,8 +457,26 @@ void main() {
 	float sigmaFarX  = sigmaFarW  * unitSigX;
 	float sigmaFarY  = sigmaFarW  * unitSigY;
 
-	float maxKernelPx = computeMaxBlurAxisLength(texSize.y, float(u_softQuality), u_stencilSoftMaxBlur);
 	float maxSigLimit = max(maxKernelPx / 2.5, 1.0);
+
+	// Account for maxSigLimit in effective world penumbra widths so medium blockers are not misclassified as contact shadows
+	float maxUnitSig = max(max(unitSigX, unitSigY), 1e-4);
+	float maxWorldW = maxSigLimit / (0.608 * maxUnitSig);
+	float wNearEff = min(wNear, maxWorldW);
+	float wFarEff  = min(wFar,  maxWorldW);
+#if SSPCSS_STENCIL
+	float multiLayer = hasSilhouetteSeparation ? smoothstep(1.60, 2.40, wFarEff / max(wNearEff, minWorldBlur)) : 0.0;
+	float splitW = sqrt(max(wNearEff, minWorldBlur) * max(wFarEff, minWorldBlur));
+	float wNearC = (gapNearC >= 0.0) ? min(sqrt(pow(sspcssPenumbraWorldWidth(gapNearC, rawLightDist, softRad, minBZ), 2.0) + minWorldBlur * minWorldBlur), maxWorldW) : -1.0;
+	float wFarC  = (gapFarC  >= 0.0) ? min(sqrt(pow(sspcssPenumbraWorldWidth(gapFarC,  rawLightDist, softRad, minBZ), 2.0) + minWorldBlur * minWorldBlur), maxWorldW) : -1.0;
+	bool overlapC = (multiLayer > 0.001 && stC == 129u && u_useSilhouette != 0 && seedHalfC.x >= 0.0)
+		? isStencilOverlapEdge(pix, zC, zBand, seedHalfC, regMin, regMax, p22, p32)
+		: false;
+	evalStencilNearFar(stC, wNearC, wFarC, splitW, multiLayer, overlapC, hardNearC, hardFarC);
+#else
+	float multiLayer = (dNear >= 0.0 && dFar > 0.0) ? smoothstep(1.60, 2.40, wFarEff / max(wNearEff, minWorldBlur)) : 0.0;
+#endif
+
 	sigmaNearX = min(sigmaNearX, maxSigLimit);
 	sigmaNearY = min(sigmaNearY, maxSigLimit);
 	sigmaFarX  = min(sigmaFarX,  maxSigLimit);
@@ -382,24 +486,39 @@ void main() {
 	float inv2SigNearX = 0.5 / max(sigmaNearX * sigmaNearX, 0.25);
 	float inv2SigFarX  = 0.5 / max(sigmaFarX  * sigmaFarX,  0.25);
 
-	float sumNear = hardNearC;
-	float sumFar  = hardFarC;
-	float sumWNear = 1.0;
-	float sumWFar  = 1.0;
-
 	float radiusPx = ceil(2.5 * sigmaMaxX);
-	int maxHalfTaps = clamp((u_softQuality * 2 + 2) / 3, 4, 16);
-	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
-	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
+	int maxHalfTaps = clamp(u_softQuality + 4, 8, 20);
+	bool useUniform = (radiusPx <= float(maxHalfTaps));
+	int halfTaps = useUniform ? int(radiusPx) : maxHalfTaps;
 
-	float zTol = 0.5 + 0.015 * zC + 0.03 * wFar;
+	int offs[21];
+	offs[0] = 0;
+	for (int i = 1; i <= halfTaps; ++i) {
+		if (useUniform) {
+			offs[i] = i;
+		} else {
+			float t = float(i) / float(halfTaps);
+			float pos = radiusPx * (0.25 * t + 0.75 * t * t);
+			offs[i] = max(int(round(pos)), offs[i - 1] + 1);
+		}
+	}
+
+	float w0 = halfTaps > 0 ? float(offs[1]) : 1.0;
+	float sumNear = hardNearC * w0;
+	float sumFar  = hardFarC  * w0;
+	float sumWNear = w0;
+	float sumWFar  = w0;
+
+	float zTol = 0.08 + 0.005 * zC;
 	float inv2ZTol2 = 0.5 / (zTol * zTol);
 
 	for (int i = 1; i <= halfTaps; ++i) {
-		int off = max(int(round(float(i) * stepPx)), i);
+		int off = offs[i];
+		int nextOff = (i < halfTaps) ? offs[i + 1] : (2 * off - offs[i - 1]);
+		float wStep = 0.5 * float(nextOff - offs[i - 1]);
 		float fo = float(off);
-		float wGN = exp(-(fo * fo) * inv2SigNearX);
-		float wGF = exp(-(fo * fo) * inv2SigFarX);
+		float wGN = exp(-(fo * fo) * inv2SigNearX) * wStep;
+		float wGF = exp(-(fo * fo) * inv2SigFarX)  * wStep;
 
 		for (int s = -1; s <= 1; s += 2) {
 			ivec2 q = clamp(pix + ivec2(s * off, 0), regMin, regMax);
@@ -417,17 +536,21 @@ void main() {
 			float hN, hF;
 #if SSPCSS_STENCIL
 			uint stQ = texelFetch(u_stencilTexture, q, 0).r;
-			float gapNearQ = -1.0;
-			float gapFarQ = -1.0;
+			float wNearQ = -1.0;
+			float wFarQ = -1.0;
+			bool overlapQ = false;
 			if (multiLayer > 0.001 && stQ == 129u && u_useSilhouette != 0) {
-				vec2 silQ = texelFetch(u_silhouetteTexture, clamp(q / 2, ivec2(0), silMax), 0).rg;
+				vec4 silQ = texelFetch(u_silhouetteTexture, clamp(q / 2, ivec2(0), silMax), 0);
 				if (silQ.r < 2.5e4) {
 					float lightDistQ = length(u_lightPosView - Q_v);
-					gapNearQ = max(lightDistQ - silQ.g, 0.05);
-					gapFarQ  = max(lightDistQ - silQ.r, 0.05);
+					float gapNearQ = max(lightDistQ - silQ.g, 0.05);
+					float gapFarQ  = max(lightDistQ - silQ.r, 0.05);
+					wNearQ = min(sqrt(pow(sspcssPenumbraWorldWidth(gapNearQ, lightDistQ, softRad, minBZ), 2.0) + minWorldBlur * minWorldBlur), maxWorldW);
+					wFarQ  = min(sqrt(pow(sspcssPenumbraWorldWidth(gapFarQ,  lightDistQ, softRad, minBZ), 2.0) + minWorldBlur * minWorldBlur), maxWorldW);
+					overlapQ = isStencilOverlapEdge(q, zQ, zBand, silQ.ba, regMin, regMax, p22, p32);
 				}
 			}
-			evalStencilNearFar(stQ, gapNearQ, gapFarQ, splitGap, multiLayer, hN, hF);
+			evalStencilNearFar(stQ, wNearQ, wFarQ, splitW, multiLayer, overlapQ, hN, hF);
 #else
 			vec2 mQ = texelFetch(u_maskTexture, q, 0).rg;
 			hN = mQ.x;
@@ -511,13 +634,9 @@ void main() {
 	float sigmaNearY = abs(centerH.b);
 	float sigmaFarY  = centerH.a;
 
-	float maxKernelPx = computeMaxBlurAxisLength(texSize.y, float(u_softQuality), u_stencilSoftMaxBlur);
-	float maxSigLimit = max(maxKernelPx / 2.5, 1.0);
 	float layerSplit = 0.0;
 	if (hasMultiLayer) {
-		layerSplit = (sigmaNearY >= 0.98 * maxSigLimit)
-			? 1.0
-			: smoothstep(1.50, 2.20, sigmaFarY / max(sigmaNearY, 1e-4));
+		layerSplit = smoothstep(1.60, 2.40, max(sigmaFarY, 1e-4) / max(sigmaNearY, 1e-4));
 	}
 
 	float sigmaMaxY = max(sigmaNearY, sigmaFarY);
@@ -533,26 +652,39 @@ void main() {
 	float inv2SigNearY = 0.5 / max(sigmaNearY * sigmaNearY, 0.25);
 	float inv2SigFarY  = 0.5 / max(sigmaFarY  * sigmaFarY,  0.25);
 
-	float sumNear = horizNear;
-	float sumFar  = horizFar;
-	float sumWNear = 1.0;
-	float sumWFar  = 1.0;
-
 	float radiusPx = ceil(2.5 * sigmaMaxY);
-	int maxHalfTaps = clamp((u_softQuality * 2 + 2) / 3, 4, 16);
-	int halfTaps = radiusPx <= float(maxHalfTaps) ? int(radiusPx) : maxHalfTaps;
-	float stepPx = radiusPx <= float(maxHalfTaps) ? 1.0 : (radiusPx / float(maxHalfTaps));
+	int maxHalfTaps = clamp(u_softQuality + 4, 8, 20);
+	bool useUniform = (radiusPx <= float(maxHalfTaps));
+	int halfTaps = useUniform ? int(radiusPx) : maxHalfTaps;
 
-	float pixelWorldSize = abs(zC) * 2.0 * invP11 / texSize.y;
-	float wApprox = (sigmaMaxY / 0.608) * pixelWorldSize;
-	float zTol = 0.5 + 0.015 * zC + 0.03 * wApprox;
+	int offs[21];
+	offs[0] = 0;
+	for (int i = 1; i <= halfTaps; ++i) {
+		if (useUniform) {
+			offs[i] = i;
+		} else {
+			float t = float(i) / float(halfTaps);
+			float pos = radiusPx * (0.25 * t + 0.75 * t * t);
+			offs[i] = max(int(round(pos)), offs[i - 1] + 1);
+		}
+	}
+
+	float w0 = halfTaps > 0 ? float(offs[1]) : 1.0;
+	float sumNear = horizNear * w0;
+	float sumFar  = horizFar  * w0;
+	float sumWNear = w0;
+	float sumWFar  = w0;
+
+	float zTol = 0.08 + 0.005 * zC;
 	float inv2ZTol2 = 0.5 / (zTol * zTol);
 
 	for (int i = 1; i <= halfTaps; ++i) {
-		int off = max(int(round(float(i) * stepPx)), i);
+		int off = offs[i];
+		int nextOff = (i < halfTaps) ? offs[i + 1] : (2 * off - offs[i - 1]);
+		float wStep = 0.5 * float(nextOff - offs[i - 1]);
 		float fo = float(off);
-		float wGN = exp(-(fo * fo) * inv2SigNearY);
-		float wGF = exp(-(fo * fo) * inv2SigFarY);
+		float wGN = exp(-(fo * fo) * inv2SigNearY) * wStep;
+		float wGF = exp(-(fo * fo) * inv2SigFarY)  * wStep;
 
 		for (int s = -1; s <= 1; s += 2) {
 			ivec2 q = clamp(pix + ivec2(0, s * off), regMin, regMax);
@@ -568,9 +700,14 @@ void main() {
 				continue;
 
 			vec4 hQ = texelFetch(u_blurHTexture, q, 0);
+			float nearTap = hQ.x;
+			if (layerSplit > 0.001 && hQ.z >= 0.0) {
+				float qIsFarOnly = smoothstep(1.60, 2.40, hQ.w / max(sigmaNearY, 1e-4));
+				nearTap = mix(hQ.x, 1.0, layerSplit * qIsFarOnly);
+			}
 			float wn = wGN * wBilat;
 			float wf = wGF * wBilat;
-			sumNear += hQ.x * wn;
+			sumNear += nearTap * wn;
 			sumFar  += hQ.y * wf;
 			sumWNear += wn;
 			sumWFar  += wf;
