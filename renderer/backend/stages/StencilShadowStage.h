@@ -61,6 +61,7 @@ private:
 	void InitSilhouette( int width, int height, int div );
 	void ShutdownSilhouette();
 	idImageScratch *silhouetteImage[2] = { nullptr, nullptr };
+	idImageScratch *silhouetteFarImage[2] = { nullptr, nullptr };
 	FrameBuffer *silhouetteFbo[2] = { nullptr, nullptr };
 	GLSLProgram *silhouetteShader = nullptr;
 	GLSLProgram *silhouetteGpuShader = nullptr;

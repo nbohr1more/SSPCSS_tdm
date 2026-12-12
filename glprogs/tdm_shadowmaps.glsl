@@ -360,10 +360,6 @@ vec4 computeShadowMapHardAndDualGap(
 			float splitB = sqrt(max(bNear, max(minBlur, 1e-6)) * max(bFar, max(minBlur, 1e-6)));
 			float farWeight = smoothstep(0.55 * splitB, 0.90 * splitB, bCenter);
 			hardFar = mix(hardBase, 1.0, multiLayer * (1.0 - farWeight));
-			if (centerGap >= 0.0) {
-				float nearLift = smoothstep(0.75 * splitB, 1.05 * splitB, bCenter);
-				hardNear = mix(hardBase, 1.0, multiLayer * nearLift);
-			}
 		}
 	}
 	return vec4(hardNear, hardFar, dNear, dFar);

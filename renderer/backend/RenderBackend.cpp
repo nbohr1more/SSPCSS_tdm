@@ -403,7 +403,6 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 
 	const bool useWedge = useShadowFbo && R_SoftShadowsWedgeMode() > 0;
 	const bool hasShadows = ( vLight->globalShadows || vLight->localShadows );
-	const bool splitLocalGlobal = !useWedge && useShadowFbo && vLight->localShadows && vLight->localInteractions;
 	// soft shadows: silhouette distances for SSPCSS (or wedge delta buffer for r_shadows 3)
 	interactionStage.penumbraImage = nullptr;
 	interactionStage.silhouetteImage = nullptr;
@@ -413,14 +412,6 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 	if ( useWedge && hasShadows ) {
 		stencilShadowStage.ClearWedgeBuffer( viewDef, lightScissor );
 		interactionStage.penumbraImage = stencilShadowStage.GetWedgeImage();
-	} else if ( useShadowFbo && hasShadows ) {
-		if ( !splitLocalGlobal ) {
-			stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor, true, true );
-			interactionStage.silhouetteImage = stencilShadowStage.GetSilhouetteImage();
-		} else if ( vLight->globalShadows ) {
-			stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor, true, false );
-			interactionStage.silhouetteImage = stencilShadowStage.GetSilhouetteImage();
-		}
 	}
 
 	// clear the stencil buffer if needed
@@ -453,6 +444,10 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 			stencilShadowStage.FillStencilShadowMipmaps( viewDef, lightScissor );
 		}
 		frameBuffers->LeaveShadowStencil();
+	}
+	if ( useShadowFbo && !useWedge && vLight->globalShadows && ( !vLight->localShadows || vLight->localInteractions ) ) {
+		stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor, true, !vLight->localShadows );
+		interactionStage.silhouetteImage = stencilShadowStage.GetSilhouetteImage();
 	}
 	if ( useWedge && vLight->globalShadows ) {
 		stencilShadowStage.DrawWedgeShadows( viewDef, vLight, vLight->globalShadows );
@@ -491,8 +486,8 @@ void RenderBackend::DrawInteractionsWithStencilShadows( const viewDef_t *viewDef
 	if ( useWedge && vLight->localShadows ) {
 		stencilShadowStage.DrawWedgeShadows( viewDef, vLight, vLight->localShadows );
 	}
-	if ( splitLocalGlobal ) {
-		stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor, true, true );
+	if ( useShadowFbo && !useWedge && vLight->localShadows ) {
+		stencilShadowStage.FillSilhouetteDistances( viewDef, vLight, lightScissor, vLight->globalShadows != nullptr, true );
 		interactionStage.silhouetteImage = stencilShadowStage.GetSilhouetteImage();
 	}
 

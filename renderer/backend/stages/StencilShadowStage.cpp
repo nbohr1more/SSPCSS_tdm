@@ -301,8 +301,16 @@ namespace {
 		UNIFORM_GROUP_DEF(SilhouetteJfaUniforms)
 
 		DEFINE_UNIFORM(sampler, src)
+		DEFINE_UNIFORM(sampler, srcFar)
+		DEFINE_UNIFORM(sampler, depthTexture)
+		DEFINE_UNIFORM(sampler, stencilTexture)
+		DEFINE_UNIFORM(mat4, projectionMatrix)
+		DEFINE_UNIFORM(vec3, lightPosView)
+		DEFINE_UNIFORM(float, softRadius)
+		DEFINE_UNIFORM(float, maxFarReachHalf)
 		DEFINE_UNIFORM(int, step)
 		DEFINE_UNIFORM(int, first)
+		DEFINE_UNIFORM(int, last)
 		DEFINE_UNIFORM(ivec4, bounds)
 	};
 }
@@ -318,6 +326,10 @@ void StencilShadowStage::ShutdownSilhouette() {
 		if ( silhouetteImage[i] ) {
 			silhouetteImage[i]->PurgeImage();
 			silhouetteImage[i] = nullptr;
+		}
+		if ( silhouetteFarImage[i] ) {
+			silhouetteFarImage[i]->PurgeImage();
+			silhouetteFarImage[i] = nullptr;
 		}
 	}
 	silhouetteShader = nullptr;
@@ -335,13 +347,18 @@ void StencilShadowStage::InitSilhouette( int width, int height, int div ) {
 
 	for ( int i = 0; i < 2; i++ ) {
 		silhouetteImage[i] = globalImages->ImageScratch( i == 0 ? "Stencil Silhouette Buffer A" : "Stencil Silhouette Buffer B" );
+		silhouetteFarImage[i] = globalImages->ImageScratch( i == 0 ? "Stencil Silhouette Far Buffer A" : "Stencil Silhouette Far Buffer B" );
 		idImageScratch *img = silhouetteImage[i];
+		idImageScratch *farImg = silhouetteFarImage[i];
 		silhouetteFbo[i] = frameBuffers->CreateFromGenerator( i == 0 ? "stencil_silhouette_a" : "stencil_silhouette_b",
-			[img, bw, bh]( FrameBuffer *fbo ) {
-				// RGBA16F: R = nearest silhouette edge distance from the light, G = farthest (-1 times, before jump flooding), BA = pixel of the source
+			[img, farImg, bw, bh]( FrameBuffer *fbo ) {
+				// Attachment 0 RGBA16F: R = nearest silhouette edge distance, G = widest-penumbra distance within reach (in final pass), BA = nearest seed pixel
+				// Attachment 1 RGBA16F: intermediate far-penumbra JFA (R = min_v_dist, G = reachHalf, BA = far seed pixel)
 				img->GenerateAttachment( bw, bh, GL_RGBA16F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
+				farImg->GenerateAttachment( bw, bh, GL_RGBA16F, GL_NEAREST, GL_CLAMP_TO_EDGE, 0 );
 				fbo->Init( bw, bh );
 				fbo->AddColorRenderTexture( 0, img, 0 );
+				fbo->AddColorRenderTexture( 1, farImg, 0 );
 			}
 		);
 		// make sure FBO generator is called now, so that the image data is allocated
@@ -435,8 +452,11 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	if ( wasStencil )
 		qglDisable( GL_STENCIL_TEST );
 
-	// 1. clear and draw silhouette distances of the shadow volumes, MIN blending
+	// 1. clear and draw silhouette distances of the shadow volumes, MIN blending into attachment 0
+	static const GLenum drawBuf0 = GL_COLOR_ATTACHMENT0;
+	static const GLenum drawBufs2[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
 	silhouetteFbo[0]->BindDraw();
+	qglDrawBuffers( 1, &drawBuf0 );
 	qglViewport( 0, 0, bufW, bufH );
 	qglEnable( GL_SCISSOR_TEST );
 	qglScissor( x, y, w, h );
@@ -507,14 +527,31 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	}
 	qglBlendEquation( GL_FUNC_ADD );
 
-	// 2. jump flooding: the result of every pass is read by the next one
+	// 2. jump flooding: propagate both spatially nearest silhouette and widest-penumbra silhouette within reach
 	GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
 	silhouetteJfaShader->Activate();
 	SilhouetteJfaUniforms *ju = silhouetteJfaShader->GetUniformGroup<SilhouetteJfaUniforms>();
 	ju->src.Set( 0 );
-	ju->bounds.Set( x, y, x + w, y + h );
-	// jump flooding with steps p, p/2, ..., 1 reaches 2p - 1 pixels of the buffer: take the smallest p which covers r_softShadowsSilhouetteFlood
+	ju->srcFar.Set( 1 );
+	ju->depthTexture.Set( 2 );
+	ju->stencilTexture.Set( 3 );
+	ju->projectionMatrix.Set( viewDef->projectionMatrix );
+	ju->lightPosView.Set( lightPosView );
+	ju->softRadius.Set( r_softShadowsRadius.GetFloat() );
+	const float maxKernelPx = computeMaxBlurAxisLength( float( height ), float( r_softShadowsQuality.GetInteger() ), r_stencilSoftMaxBlur.GetFloat() );
 	const int reachBuf = ( floodPx + div - 1 ) / div;
+	const float maxFarReachHalf = idMath::ClampFloat( 4.0f, float( reachBuf ), idMath::Ceil( maxKernelPx / float( div ) ) + 6.0f );
+	ju->maxFarReachHalf.Set( maxFarReachHalf );
+	ju->bounds.Set( x, y, x + w, y + h );
+
+	GL_SelectTexture( 2 );
+	globalImages->currentDepthImage->Bind();
+	GL_SelectTexture( 3 );
+	globalImages->shadowDepthFbo->Bind();
+	if ( globalImages->shadowDepthFbo->texnum != idImage::TEXTURE_NOT_LOADED )
+		qglTexParameteri( GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX );
+
+	// jump flooding with steps p, p/2, ..., 1 reaches 2p - 1 pixels of the buffer
 	int firstStep = 1;
 	while ( 2 * firstStep - 1 < reachBuf && firstStep < 256 )
 		firstStep *= 2;
@@ -525,20 +562,32 @@ void StencilShadowStage::FillSilhouetteDistances( const viewDef_t *viewDef, cons
 	int from = 0;
 	for ( int i = 0; i < numSteps; i++ ) {
 		int to = 1 - from;
+		bool isFirst = ( i == 0 );
+		bool isLast = ( i == numSteps - 1 );
 		silhouetteFbo[to]->BindDraw();
+		if ( isLast ) {
+			qglDrawBuffers( 1, &drawBuf0 );
+		} else {
+			qglDrawBuffers( 2, drawBufs2 );
+		}
 		qglViewport( 0, 0, bufW, bufH );
 		qglEnable( GL_SCISSOR_TEST );
 		qglScissor( x, y, w, h );
 		GL_SelectTexture( 0 );
 		silhouetteImage[from]->Bind();
+		GL_SelectTexture( 1 );
+		silhouetteFarImage[from]->Bind();
 		ju->step.Set( steps[i] );
-		ju->first.Set( i == 0 ? 1 : 0 );
+		ju->first.Set( isFirst ? 1 : 0 );
+		ju->last.Set( isLast ? 1 : 0 );
 		RB_DrawFullScreenTri();
 		from = to;
 	}
 	silhouetteResult = silhouetteImage[from];
 
 	// restore state
+	qglDrawBuffers( 1, &drawBuf0 );
+	GL_SelectTexture( 0 );
 	if ( wasStencil )
 		qglEnable( GL_STENCIL_TEST );
 	GL_Cull( CT_FRONT_SIDED );
